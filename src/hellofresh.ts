@@ -192,12 +192,14 @@ export class HelloFresh {
   }
 
   /** Meals in the box arriving now (latest locked week) and in the next one, if already chosen. */
-  async box(now = new Date()): Promise<{ weeks: string[]; meals: BoxMeal[] }> {
+  async box(now = new Date()): Promise<{ weeks: string[]; deliveries: Record<string, string | null>; meals: BoxMeal[] }> {
     const current = isoWeek(now);
-    const latest = latestLockedWeek(await this.deliveries(shiftWeek(current, -8), shiftWeek(current, 6)), now);
+    const schedule = await this.deliveries(shiftWeek(current, -8), shiftWeek(current, 6));
+    const latest = latestLockedWeek(schedule, now);
     const weeks = [latest, shiftWeek(latest, 1)];
+    const deliveries = Object.fromEntries(weeks.map((w) => [w, localDate(schedule.find((d) => d.week === w)?.delivery ?? null)]));
     const meals = (await Promise.all(weeks.map((w) => this.menu(w).catch(() => [])))).flat();
-    return { weeks, meals };
+    return { weeks, deliveries, meals };
   }
 }
 
@@ -292,4 +294,51 @@ export function latestLockedWeek(weeks: DeliveryWeek[], now: Date): string {
     return (soon.length ? soon : dated).sort(byWeek).at(-1)!.week;
   }
   return pool.sort(byWeek).at(-1)!.week;
+}
+
+/** Delivery timestamp → YYYY-MM-DD in Brussels time (the API sends UTC instants or plain dates). */
+export function localDate(value: string | null): string | null {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const t = Date.parse(value);
+  return Number.isNaN(t) ? null : new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TZ || "Europe/Brussels" }).format(new Date(t));
+}
+
+export interface PlanCandidate {
+  key: string; // week:hfId, so a meal is auto-planned once
+  recipeId: number;
+  week: string;
+  proteins: string[];
+}
+
+const FRESHNESS = ["fish", "seafood", "poultry"]; // cook these first after delivery
+
+/**
+ * Puts box meals on free days from the delivery day on (never before today): fish and seafood first, then chicken,
+ * then the rest. `taken` holds dates that already have something planned; it is updated as days get used.
+ */
+export function autoPlan(meals: PlanCandidate[], deliveries: Record<string, string | null>, taken: Set<string>, today: string): { key: string; recipeId: number; date: string }[] {
+  const out: { key: string; recipeId: number; date: string }[] = [];
+  const rank = (m: PlanCandidate) => {
+    const i = FRESHNESS.findIndex((p) => m.proteins.includes(p));
+    return i === -1 ? FRESHNESS.length : i;
+  };
+  for (const week of [...new Set(meals.map((m) => m.week))].sort()) {
+    const monday = weekMonday(week).toISOString().slice(0, 10);
+    let day = [deliveries[week] ?? monday, today].sort().at(-1)!;
+    const last = addDay(day, 6);
+    for (const meal of meals.filter((m) => m.week === week).sort((a, b) => rank(a) - rank(b))) {
+      while (taken.has(day) && day <= last) day = addDay(day, 1);
+      if (day > last) break;
+      out.push({ key: meal.key, recipeId: meal.recipeId, date: day });
+      taken.add(day);
+    }
+  }
+  return out;
+}
+
+function addDay(date: string, n: number): string {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
 }

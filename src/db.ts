@@ -112,6 +112,10 @@ export class Store {
         product TEXT NOT NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+      CREATE TABLE IF NOT EXISTS hellofresh_planned (
+        key TEXT PRIMARY KEY,
+        at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
       CREATE TABLE IF NOT EXISTS secrets (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -317,6 +321,15 @@ export class Store {
   getSecret(key: string): string | null {
     const r = this.db.prepare("SELECT value FROM secrets WHERE key = ?").get(key);
     return r ? String(r.value) : null;
+  }
+
+  /** HelloFresh box meals that were put in the plan once (week:recipe id); moved or deleted entries stay that way. */
+  wasAutoPlanned(key: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM hellofresh_planned WHERE key = ?").get(key));
+  }
+
+  markAutoPlanned(key: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO hellofresh_planned (key) VALUES (?)").run(key);
   }
 
   deleteSecret(key: string): void {

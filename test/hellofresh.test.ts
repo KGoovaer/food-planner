@@ -89,3 +89,22 @@ test("login, rotating refresh and box read against a fake gateway", async () => 
   hf.logout();
   assert.equal(hf.connected(), false);
 });
+
+test("box meals go on free days from delivery, fish first, never in the past", async () => {
+  const { autoPlan, localDate } = await import("../src/hellofresh.ts");
+  const meals = [
+    { key: "W49:a", recipeId: 1, week: "2026-W49", proteins: ["poultry"] },
+    { key: "W49:b", recipeId: 2, week: "2026-W49", proteins: ["vegetarian"] },
+    { key: "W49:c", recipeId: 3, week: "2026-W49", proteins: ["fish"] },
+    { key: "W50:d", recipeId: 4, week: "2026-W50", proteins: ["beef"] },
+  ];
+  const taken = new Set(["2026-12-03"]); // Thursday already has something
+  const plan = autoPlan(meals, { "2026-W49": "2026-11-30", "2026-W50": "2026-12-07" }, taken, "2026-12-02");
+  assert.deepEqual(plan.map((p) => [p.recipeId, p.date]), [
+    [3, "2026-12-02"], // delivered Monday, but today is Wednesday; fish first
+    [1, "2026-12-04"], // Thursday taken
+    [2, "2026-12-05"],
+    [4, "2026-12-07"], // next box from its own delivery day
+  ]);
+  assert.equal(localDate("2026-12-01T23:30:00Z"), "2026-12-02");
+});
