@@ -1,20 +1,17 @@
 // Minimal client for Albert Heijn Belgium's (unofficial) mobile API, modelled on https://github.com/gwillem/appie-go
-// (see its doc/albertheijn_api.md). Only adds free-text items (ingredient names) to the member's AH shopping list ("Mijn lijst");
-// turning that list into a basket and booking a delivery slot happens in the AH app.
+// (see its doc/albertheijn_api.md). Searches products and adds products (with a number of packs) to the member's AH
+// shopping list ("Mijn lijst"); moving that list into the basket and booking a delivery slot happens in the AH app.
 //
 // Auth: a one-off browser login yields a refresh token (AH_REFRESH_TOKEN). AH rotates refresh tokens on every
 // refresh, so the latest one is persisted through the TokenStore; the env value only seeds it.
+
+import type { AhProduct } from "./ahmatch.ts";
 
 const API = "https://api.ah.be";
 const CLIENT_ID = "appie-be-ios";
 const CLIENT_VERSION = "9.28";
 const APPLICATION = "AHBEWEBSHOP";
 const USER_AGENT = `Appie/${CLIENT_VERSION} (iPhone17,3; iPhone; CPU OS 26_1 like Mac OS X)`;
-
-export interface AhItem {
-  name: string;
-  spec: string;
-}
 
 export interface TokenStore {
   get(): string | null;
@@ -32,16 +29,6 @@ export class AhError extends Error {
 interface Session {
   accessToken: string;
   expiresAt: number;
-}
-
-/**
- * List entry for an item. AH searches products on the entry's text, and any amount in it ("kipfilet 600 g") makes that
- * search come up empty, so only the name goes in; a plain count ("2" uien) becomes the entry's quantity. Weights stay
- * visible in the food planner.
- */
-export function listEntry(item: AhItem): { text: string; quantity: number } {
-  const spec = item.spec.trim();
-  return { text: item.name.trim(), quantity: /^\d+$/.test(spec) ? Math.max(1, Number(spec)) : 1 };
 }
 
 export class AhClient {
@@ -113,17 +100,62 @@ export class AhClient {
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
-  /** Adds the items as free-text entries to the AH shopping list, in one request. */
-  async addToList(items: AhItem[]): Promise<void> {
-    if (items.length === 0) return;
+  /** Product search, in AH's relevance order. */
+  async search(query: string, size = 8): Promise<AhProduct[]> {
+    const params = new URLSearchParams({ query, page: "0", size: String(size), sortOn: "RELEVANCE" });
+    const res = await this.request<{ products?: RawProduct[] }>("GET", `/mobile-services/product/search/v2?${params}`);
+    return (res?.products ?? []).map(toProduct);
+  }
+
+  /** Adds products (with a number of packs) to the AH shopping list, in one request. */
+  async addProductsToList(items: { product: { id: number; title: string }; quantity: number }[]): Promise<void> {
+    const merged = new Map<number, { title: string; quantity: number }>();
+    for (const { product, quantity } of items) {
+      if (quantity <= 0) continue;
+      const prev = merged.get(product.id);
+      merged.set(product.id, { title: product.title, quantity: (prev?.quantity ?? 0) + quantity });
+    }
+    if (merged.size === 0) return;
     const body = {
-      items: items.map((item) => {
-        const { text, quantity } = listEntry(item);
-        return { description: text, searchTerm: text, originCode: "TXT", type: "SHOPPABLE", quantity, strikeThrough: false };
-      }),
+      items: [...merged].map(([productId, { title, quantity }]) => ({
+        description: title,
+        searchTerm: title,
+        originCode: "PRD",
+        productId,
+        type: "SHOPPABLE",
+        quantity,
+        strikeThrough: false,
+      })),
     };
     await this.request("PATCH", "/mobile-services/shoppinglist/v2/items", body);
   }
+}
+
+interface RawProduct {
+  webshopId: number;
+  title: string;
+  salesUnitSize?: string;
+  currentPrice?: number | null;
+  priceBeforeBonus?: number | null;
+  images?: { width: number; url: string }[];
+  isBonus?: boolean;
+  bonusMechanism?: string | null;
+  isPreviouslyBought?: boolean;
+  isOrderable?: boolean;
+}
+
+function toProduct(p: RawProduct): AhProduct {
+  const images = [...(p.images ?? [])].sort((a, b) => a.width - b.width);
+  return {
+    id: p.webshopId,
+    title: p.title,
+    unitSize: p.salesUnitSize ?? "",
+    price: p.currentPrice ?? p.priceBeforeBonus ?? null,
+    image: (images.find((i) => i.width >= 200) ?? images.at(-1))?.url ?? null,
+    bonus: p.isBonus ? (p.bonusMechanism ?? "Bonus") : null,
+    previouslyBought: Boolean(p.isPreviouslyBought),
+    orderable: p.isOrderable !== false,
+  };
 }
 
 interface SecretStore {

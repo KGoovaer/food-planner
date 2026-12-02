@@ -4,7 +4,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const view = $("#view");
 
 const state = {
-  status: { ai: false, bring: false, ah: false },
+  status: { ai: false, bring: false, ah: false, hermes: false },
   recipes: null, // cached list for pickers
   draft: null, // recipe draft coming from an import, consumed by the editor
   draftImage: null, // { data, mediaType, dataUrl } to upload after saving the draft
@@ -37,6 +37,7 @@ const ICONS = {
   pen: '<svg viewBox="0 0 24 24"><path d="M4 20l4.5-1L19 8.5 15.5 5 5 15.5z"/></svg>',
   dish: '<svg viewBox="0 0 24 24"><path d="M3.5 16h17M5 16a7 7 0 0 1 14 0M12 9V7.5M10.5 7.5h3M4 19h16"/></svg>',
   calendar: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>',
   cart: '<svg viewBox="0 0 24 24"><path d="M3 4h2.5l2.2 10.5h10.6L20.5 7H6.6"/><circle cx="9.5" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/></svg>',
   share: '<svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13"/></svg>',
   settings: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
@@ -251,6 +252,7 @@ const routes = [
   [/^\/edit\/(new|\d+)$/, viewEditor],
   [/^\/import$/, viewImport],
   [/^\/shopping$/, viewShopping],
+  [/^\/ah$/, viewAh],
   [/^\/settings$/, viewSettings],
 ];
 
@@ -1284,7 +1286,7 @@ async function viewShopping({ query, isCurrent }) {
       }
       ${
         state.status.ah
-          ? `<button class="btn ${state.status.bring ? "secondary compact" : ""}" data-action="ah" ${todo.length ? "" : "disabled"}>${ICONS.cart} ${state.status.bring ? "AH" : `Send ${todo.length} to AH`}</button>`
+          ? `<button class="btn ${state.status.bring ? "secondary compact" : ""}" data-action="ah" ${todo.length ? "" : "disabled"}>${ICONS.cart} ${state.status.bring ? "AH" : `Shop ${todo.length} at AH`}</button>`
           : ""
       }
       <button class="btn secondary ${state.status.bring || state.status.ah ? "share" : ""}" data-action="share" aria-label="Share list" ${todo.length ? "" : "disabled"}>${ICONS.share}${state.status.bring || state.status.ah ? "" : " Share list"}</button>
@@ -1342,15 +1344,7 @@ async function viewShopping({ query, isCurrent }) {
       el.disabled = false;
     }
   };
-  state.actions.ah = async (el) => {
-    el.disabled = true;
-    try {
-      const res = await api("POST", "/api/shopping/ah", { week: data.week });
-      toast(`Added ${res.sent} item${res.sent === 1 ? "" : "s"} to your AH list – open the AH app to fill the basket`);
-    } finally {
-      el.disabled = false;
-    }
-  };
+  state.actions.ah = () => go(`#/ah?week=${data.week}`);
   state.actions.share = async () => {
     const lines = [
       ...data.items.filter((i) => !i.checked).map((i) => `• ${i.name}${i.amountText ? ` – ${i.amountText}` : ""}`),
@@ -1366,6 +1360,116 @@ async function viewShopping({ query, isCurrent }) {
     } else {
       await navigator.clipboard.writeText(text);
       toast("Copied to clipboard");
+    }
+  };
+}
+
+// ---------- Albert Heijn basket ----------
+
+const euro = new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" });
+
+async function viewAh({ query, isCurrent }) {
+  const week = weekStart(query.week || todayISO());
+  setChrome({ title: "Albert Heijn", back: `#/shopping?week=${week}` });
+  view.innerHTML = `<div class="working"><div class="spinner"></div><p class="muted">Finding products${state.status.hermes ? " with Hermes" : ""}…</p></div>`;
+  const data = await api("GET", `/api/ah/basket?week=${week}`);
+  if (!isCurrent()) return;
+  const lines = data.lines;
+
+  const productText = (p) =>
+    `${esc(p.title)} <span class="muted">· ${esc(p.unitSize)}${p.price != null ? ` · ${euro.format(p.price)}` : ""}</span>${p.bonus ? ` <span class="badge">${esc(p.bonus)}</span>` : ""}`;
+
+  const row = (l, i) => `<div class="ah-line ${l.quantity ? "" : "skipped"}" data-line="${i}">
+      ${thumb(l.product?.image)}
+      <div class="body">
+        <div class="name">${esc(l.name)}${l.amountText ? ` <span class="muted small">· ${esc(l.amountText)}</span>` : ""}</div>
+        <div class="product small">${l.product ? productText(l.product) : `<span class="muted">No product yet</span>`}</div>
+        <div class="row">
+          ${l.product ? stepper(l.quantity, "qty", "×") : ""}
+          <button class="btn small secondary" data-action="change">${l.product ? "Change" : "Search"}</button>
+        </div>
+      </div>
+    </div>`;
+
+  const total = () => lines.reduce((sum, l) => sum + (l.product && l.quantity ? (l.product.price ?? 0) * l.quantity : 0), 0);
+  const count = () => lines.filter((l) => l.product && l.quantity).length;
+
+  const paint = () => {
+    view.innerHTML = lines.length
+      ? `<p class="muted small">Products are remembered per ingredient. Set to 0× to skip.</p>
+         <div class="card list">${lines.map(row).join("")}</div>
+         <div class="bring-bar">
+           <button class="btn" data-action="send" ${count() ? "" : "disabled"}>${ICONS.cart} Add ${count()} to AH list · ${euro.format(total())}</button>
+         </div>`
+      : `<div class="empty">${ICONS.cart}<h3>Nothing to buy</h3><p>Everything on this week's list is ticked off.</p></div>`;
+  };
+  paint();
+
+  const lineOf = (el) => lines[Number(el.closest("[data-line]").dataset.line)];
+
+  state.actions.qty = (el) => {
+    const l = lineOf(el);
+    l.quantity = Math.max(0, Math.min(99, l.quantity + Number(el.dataset.delta)));
+    const y = window.scrollY;
+    paint();
+    window.scrollTo(0, y);
+  };
+
+  state.actions.change = (el) => {
+    const l = lineOf(el);
+    const options = (products) =>
+      products.length
+        ? products
+            .map(
+              (p, i) => `<button class="option ${l.product?.id === p.id ? "selected" : ""}" data-action="choose" data-i="${i}" ${p.orderable ? "" : "disabled"}>
+                ${thumb(p.image)}
+                <span class="text"><strong>${esc(p.title)}</strong><small>${esc(p.unitSize)}${p.price != null ? ` · ${euro.format(p.price)}` : ""}${p.quantity ? ` · ${p.quantity}× needed` : ""}${p.previouslyBought ? " · bought before" : ""}${p.bonus ? ` · ${esc(p.bonus)}` : ""}${p.orderable ? "" : " · not available"}</small></span>
+              </button>`,
+            )
+            .join("")
+        : `<p class="muted center">No products found.</p>`;
+    let results = [];
+    const search = async (q) => {
+      $("#ah-results").innerHTML = `<div class="working"><div class="spinner"></div></div>`;
+      results = await api("GET", `/api/ah/search?week=${week}&key=${encodeURIComponent(l.key)}&q=${encodeURIComponent(q)}`);
+      $("#ah-results").innerHTML = options(results);
+    };
+    openSheet(
+      `<h3>${esc(l.name)}${l.amountText ? ` · ${esc(l.amountText)}` : ""}</h3>
+       <form class="add-item" id="ah-search">
+         <input class="input" name="q" value="${esc(l.name)}" autocomplete="off" enterkeyhint="search">
+         <button class="btn" type="submit" aria-label="Search">${ICONS.search}</button>
+       </form>
+       <div class="sheet-body"><div class="option-list" id="ah-results"></div></div>`,
+      {
+        choose: (btn) => {
+          const p = results[Number(btn.dataset.i)];
+          const { quantity, ...product } = p;
+          l.product = product;
+          l.quantity = quantity || 1;
+          closeSheet();
+          paint();
+        },
+      },
+    );
+    $("#ah-search").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = e.target.q.value.trim();
+      if (q) search(q).catch((err) => toast(err.message, true));
+    });
+    search(l.name).catch((err) => toast(err.message, true));
+  };
+
+  state.actions.send = async (el) => {
+    el.disabled = true;
+    try {
+      const res = await api("POST", "/api/ah/basket", {
+        lines: lines.filter((l) => l.product).map((l) => ({ key: l.key, product: l.product, quantity: l.quantity })),
+      });
+      toast(`Added ${res.products} product${res.products === 1 ? "" : "s"} to your AH list – in the AH app, move the list to your basket`);
+      go(`#/shopping?week=${week}`, { replace: true });
+    } finally {
+      el.disabled = false;
     }
   };
 }
@@ -1403,7 +1507,7 @@ async function viewSettings({ isCurrent }) {
         <h3 style="margin:0 0 8px">Albert Heijn</h3>
         <p class="small" style="margin:0"><span class="status-dot ${state.status.ah ? "ok" : ""}"></span>${
           state.status.ah
-            ? "Connected – “AH” on the shopping list adds the items to your AH list (ah.be)."
+            ? `Connected – “AH” on the shopping list picks a product per ingredient${state.status.hermes ? " (with Hermes)" : ""}; you check it and it goes to your AH list (ah.be).`
             : "Not connected – set <code>AH_REFRESH_TOKEN</code> on the server to send shopping lists to your Albert Heijn list."
         }</p>
       </div>

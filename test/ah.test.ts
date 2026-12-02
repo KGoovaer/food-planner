@@ -1,7 +1,7 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/db.ts";
-import { AhClient, AhError, dbTokenStore, listEntry, type TokenStore } from "../src/ah.ts";
+import { AhClient, AhError, dbTokenStore, type TokenStore } from "../src/ah.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -44,23 +44,18 @@ function memoryTokens(initial: string | null): TokenStore & { value: string | nu
   };
 }
 
-test("listEntry keeps the name searchable and turns plain counts into a quantity", () => {
-  assert.deepEqual(listEntry({ name: " kipfilet ", spec: "600 g" }), { text: "kipfilet", quantity: 1 });
-  assert.deepEqual(listEntry({ name: "rode ui", spec: "2" }), { text: "rode ui", quantity: 2 });
-  assert.deepEqual(listEntry({ name: "citroen", spec: "½" }), { text: "citroen", quantity: 1 });
-  assert.deepEqual(listEntry({ name: "ui", spec: "2 + 100 g" }), { text: "ui", quantity: 1 });
-  assert.deepEqual(listEntry({ name: "melk", spec: "" }), { text: "melk", quantity: 1 });
-});
+const kip = { id: 543332, title: "AH Scharrel kipfilet naturel", unitSize: "150 g", price: 3.49, image: null, bonus: null, previouslyBought: false, orderable: true };
 
-test("addToList refreshes the token, stores the rotated one and sends free-text items to ah.be", async () => {
+test("addProductsToList refreshes the token, stores the rotated one and sends product items to ah.be", async () => {
   const tokens = memoryTokens("rt-1");
   const calls = mockFetch((c) =>
     c.url.endsWith("/token/refresh") ? json({ access_token: "at-1", refresh_token: "rt-2", expires_in: 7200 }) : json({ items: [] }),
   );
   const client = new AhClient(tokens);
-  await client.addToList([
-    { name: "kipfilet", spec: "600 g" },
-    { name: "rode ui", spec: "2" },
+  await client.addProductsToList([
+    { product: kip, quantity: 3 },
+    { product: kip, quantity: 1 },
+    { product: { ...kip, id: 1, title: "skipped" }, quantity: 0 },
   ]);
 
   assert.equal(calls.length, 2);
@@ -72,25 +67,37 @@ test("addToList refreshes the token, stores the rotated one and sends free-text 
   assert.equal(calls[1].url, "https://api.ah.be/mobile-services/shoppinglist/v2/items");
   assert.equal(calls[1].headers.Authorization, "Bearer at-1");
   assert.equal(calls[1].headers["x-application"], "AHBEWEBSHOP");
-  assert.deepEqual(calls[1].body.items[0], {
-    description: "kipfilet",
-    searchTerm: "kipfilet",
-    originCode: "TXT",
-    type: "SHOPPABLE",
-    quantity: 1,
-    strikeThrough: false,
-  });
-  assert.equal(calls[1].body.items[1].quantity, 2);
+  assert.deepEqual(calls[1].body.items, [
+    { description: kip.title, searchTerm: kip.title, originCode: "PRD", productId: 543332, type: "SHOPPABLE", quantity: 4, strikeThrough: false },
+  ]);
 
   // The access token is reused until it expires.
-  await client.addToList([{ name: "melk", spec: "" }]);
+  await client.addProductsToList([{ product: kip, quantity: 1 }]);
   assert.equal(calls.length, 3);
+});
+
+test("search maps AH products", async () => {
+  mockFetch((c) =>
+    c.url.endsWith("/token/refresh")
+      ? json({ access_token: "at", refresh_token: "rt", expires_in: 3600 })
+      : json({
+          products: [
+            {
+              webshopId: 1, title: "AH Rode uien", salesUnitSize: "3 stuks", priceBeforeBonus: 1.5, currentPrice: 1.2, isBonus: true,
+              bonusMechanism: "2e halve prijs", isPreviouslyBought: true, isOrderable: true,
+              images: [{ width: 800, url: "https://x/800" }, { width: 48, url: "https://x/48" }, { width: 200, url: "https://x/200" }],
+            },
+          ],
+        }),
+  );
+  const [p] = await new AhClient(memoryTokens("rt")).search("rode ui");
+  assert.deepEqual(p, { id: 1, title: "AH Rode uien", unitSize: "3 stuks", price: 1.2, image: "https://x/200", bonus: "2e halve prijs", previouslyBought: true, orderable: true });
 });
 
 test("concurrent requests share one refresh (refresh tokens are single-use)", async () => {
   const calls = mockFetch((c) => (c.url.endsWith("/token/refresh") ? json({ access_token: "at", refresh_token: "rt-2", expires_in: 3600 }) : json({})));
   const client = new AhClient(memoryTokens("rt-1"));
-  await Promise.all([client.addToList([{ name: "a", spec: "" }]), client.addToList([{ name: "b", spec: "" }])]);
+  await Promise.all([client.addProductsToList([{ product: kip, quantity: 1 }]), client.addProductsToList([{ product: kip, quantity: 2 }])]);
   assert.equal(calls.filter((c) => c.url.endsWith("/token/refresh")).length, 1);
 });
 
@@ -100,7 +107,7 @@ test("a 401 refreshes once and retries", async () => {
     if (c.url.endsWith("/token/refresh")) return json({ access_token: `at-${++n}`, refresh_token: `rt-${n + 1}`, expires_in: 3600 });
     return c.headers.Authorization === "Bearer at-1" ? json({}, 401) : json({});
   });
-  await new AhClient(memoryTokens("rt-1")).addToList([{ name: "a", spec: "" }]);
+  await new AhClient(memoryTokens("rt-1")).addProductsToList([{ product: kip, quantity: 1 }]);
   assert.deepEqual(
     calls.map((c) => c.url.split("/").pop()),
     ["refresh", "items", "refresh", "items"],
@@ -109,7 +116,7 @@ test("a 401 refreshes once and retries", async () => {
 
 test("an expired refresh token asks to log in again", async () => {
   mockFetch(() => json({ error: "invalid" }, 400));
-  await assert.rejects(new AhClient(memoryTokens("old")).addToList([{ name: "a", spec: "" }]), (err: unknown) => {
+  await assert.rejects(new AhClient(memoryTokens("old")).addProductsToList([{ product: kip, quantity: 1 }]), (err: unknown) => {
     assert.ok(err instanceof AhError);
     assert.equal(err.status, 503);
     assert.match(err.message, /log in again/);
@@ -117,9 +124,9 @@ test("an expired refresh token asks to log in again", async () => {
   });
 });
 
-test("no items means no requests", async () => {
+test("nothing to add means no requests", async () => {
   const calls = mockFetch(() => json({}));
-  await new AhClient(memoryTokens(null)).addToList([]);
+  await new AhClient(memoryTokens(null)).addProductsToList([{ product: kip, quantity: 0 }]);
   assert.equal(calls.length, 0);
 });
 
