@@ -34,6 +34,7 @@ export interface ShoppingView {
   from: string;
   to: string;
   meals: number;
+  boxMeals: number; // HelloFresh box meals; only their pantry items are on the list
   items: (ShoppingItem & { checked: boolean; needed: boolean })[];
   pantry: (ShoppingItem & { checked: boolean; needed: boolean })[];
   extras: ShoppingExtra[];
@@ -43,12 +44,15 @@ export function shoppingForWeek(store: Store, week: string): ShoppingView {
   const from = weekStart(week);
   const to = addDays(from, 6);
   const entries = store.listPlan(from, to).filter((e) => e.recipeId !== null);
+  const boxMeals = entries.filter((e) => e.box).length;
   const sources: ShoppingSource[] = [];
   for (const entry of entries) {
     const recipe = store.getRecipe(entry.recipeId!);
     if (!recipe) continue;
     const factor = recipe.servings > 0 ? entry.servings / recipe.servings : 1;
-    sources.push({ recipe: recipe.title, ingredients: scaleIngredients(recipe.ingredients, factor) });
+    // A HelloFresh box delivers everything except the pantry items it lists as "not included".
+    const ingredients = entry.box ? recipe.ingredients.filter((i) => i.pantry) : recipe.ingredients;
+    if (ingredients.length) sources.push({ recipe: recipe.title, ingredients: scaleIngredients(ingredients, factor) });
   }
   const settings = store.getSettings();
   const checks = store.shoppingChecks(from);
@@ -62,7 +66,8 @@ export function shoppingForWeek(store: Store, week: string): ShoppingView {
     week: from,
     from,
     to,
-    meals: sources.length,
+    meals: entries.length,
+    boxMeals,
     items: all.filter((i) => !i.pantry || i.needed),
     pantry: all.filter((i) => i.pantry && !i.needed),
     extras: store.listExtras(from),

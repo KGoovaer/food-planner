@@ -493,7 +493,7 @@ function planBox(deliveries: Record<string, string | null>, meals: (BoxMeal & { 
   const taken = new Set(store.listPlan(t, addDays(t, 21)).map((e) => e.date));
   const servings = store.getSettings().defaultServings;
   for (const p of autoPlan(candidates, deliveries, taken, t)) {
-    store.addPlanEntry({ date: p.date, recipeId: p.recipeId, note: "", servings });
+    store.addPlanEntry({ date: p.date, recipeId: p.recipeId, note: "", servings, box: true });
     store.markAutoPlanned(p.key);
     console.log(`hellofresh: planned recipe ${p.recipeId} on ${p.date}`);
   }

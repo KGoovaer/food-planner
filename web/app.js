@@ -1260,6 +1260,7 @@ async function viewShopping({ query, isCurrent }) {
            <a class="btn secondary" href="#/plan?week=${data.week}">Go to the plan</a></div>`
         : `
       <h2 class="section">To buy · ${todo.length}</h2>
+      ${data.boxMeals ? `<p class="muted small">📦 ${data.boxMeals} HelloFresh ${data.boxMeals === 1 ? "meal comes" : "meals come"} with the box; only what the box leaves out is listed.</p>` : ""}
       ${todo.length ? `<div class="card list">${todo.join("")}</div>` : `<p class="muted center">All done 🎉</p>`}
       ${
         data.pantry.length

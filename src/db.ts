@@ -32,6 +32,7 @@ export interface PlanEntry {
   recipeId: number | null;
   note: string;
   servings: number;
+  box?: boolean; // HelloFresh box meal: its delivered ingredients stay off the shopping list
 }
 
 export interface ShoppingExtra {
@@ -121,6 +122,14 @@ export class Store {
         value TEXT NOT NULL
       );
     `);
+    const planCols = this.db.prepare("PRAGMA table_info(plan)").all().map((c) => String(c.name));
+    if (!planCols.includes("box")) {
+      this.db.exec("ALTER TABLE plan ADD COLUMN box INTEGER NOT NULL DEFAULT 0");
+      // Box meals auto-planned before this column existed (hellofresh_planned keys are week:recipe id).
+      this.db.exec(`UPDATE plan SET box = 1 WHERE EXISTS (
+        SELECT 1 FROM hellofresh_planned h JOIN recipes r ON r.source_url LIKE '%' || substr(h.key, instr(h.key, ':') + 1)
+        WHERE r.id = plan.recipe_id)`);
+    }
   }
 
   // --- recipes ---
@@ -208,6 +217,7 @@ export class Store {
       recipeId: r.recipe_id === null ? null : Number(r.recipe_id),
       note: String(r.note),
       servings: Number(r.servings),
+      box: Boolean(r.box),
     };
   }
 
@@ -225,13 +235,16 @@ export class Store {
 
   addPlanEntry(e: Omit<PlanEntry, "id">): PlanEntry {
     const res = this.db
-      .prepare("INSERT INTO plan (date, recipe_id, note, servings) VALUES (?, ?, ?, ?)")
-      .run(e.date, e.recipeId, e.note, e.servings);
+      .prepare("INSERT INTO plan (date, recipe_id, note, servings, box) VALUES (?, ?, ?, ?, ?)")
+      .run(e.date, e.recipeId, e.note, e.servings, e.box ? 1 : 0);
     return this.getPlanEntry(Number(res.lastInsertRowid))!;
   }
 
   updatePlanEntry(id: number, e: Omit<PlanEntry, "id">): PlanEntry | null {
-    this.db.prepare("UPDATE plan SET date = ?, recipe_id = ?, note = ?, servings = ? WHERE id = ?").run(e.date, e.recipeId, e.note, e.servings, id);
+    // A box meal stays one while it keeps its recipe (moved to another day, servings changed).
+    this.db
+      .prepare("UPDATE plan SET date = ?, recipe_id = ?, note = ?, servings = ?, box = CASE WHEN recipe_id IS ? THEN box ELSE 0 END WHERE id = ?")
+      .run(e.date, e.recipeId, e.note, e.servings, e.recipeId, id);
     return this.getPlanEntry(id);
   }
 
