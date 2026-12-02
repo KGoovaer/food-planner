@@ -9,6 +9,7 @@ import { formatIngredientsText, parseIngredientsText, type Ingredient } from "./
 import { absoluteUrl, extractRecipe, fetchPage, pageText, readLimited, type RecipeDraft } from "./scrape.ts";
 import { AiError, aiEnabled, recipeFromImages, recipeFromText, recipeFromUrl, type ImageInput } from "./ai.ts";
 import { BringError, bring, bringEnabled } from "./bring.ts";
+import { AhError, ah, ahEnabled } from "./ah.ts";
 import { addDays, isDate, shoppingForWeek, today, weekStart } from "./planner.ts";
 import { classify } from "./classify.ts";
 
@@ -204,7 +205,7 @@ const route = (method: string, path: string, handler: Handler) =>
   routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, "([^/]+)")}$`), handler });
 
 route("GET", "/api/status", async (_req, res) => {
-  send(res, 200, { ai: aiEnabled(), bring: bringEnabled(), today: today() });
+  send(res, 200, { ai: aiEnabled(), bring: bringEnabled(), ah: ahEnabled(store), today: today() });
 });
 
 route("GET", "/api/recipes", async (_req, res) => {
@@ -371,15 +372,28 @@ route("DELETE", "/api/shopping/extras/:id", async (_req, res, [eid]) => {
   send(res, 200, { ok: true });
 });
 
+/** Unticked shopping list items and extras of a week, as name + amount. */
+function openItems(week: string): { name: string; spec: string }[] {
+  const view = shoppingForWeek(store, week);
+  const items = view.items.filter((i) => !i.checked).map((i) => ({ name: i.name, spec: i.amountText }));
+  items.push(...view.extras.filter((e) => !e.checked).map((e) => ({ name: e.text, spec: "" })));
+  return items;
+}
+
 route("POST", "/api/shopping/bring", async (req, res) => {
   const body = await readJson(req);
   const settings = store.getSettings();
   if (!settings.bringListUuid) throw new HttpError(400, "Pick a Bring! list in Settings first");
-  const view = shoppingForWeek(store, weekParam(body.week));
-  const items = view.items.filter((i) => !i.checked).map((i) => ({ name: i.name, spec: i.amountText }));
-  items.push(...view.extras.filter((e) => !e.checked).map((e) => ({ name: e.text, spec: "" })));
+  const items = openItems(weekParam(body.week));
   await bring().addItems(settings.bringListUuid, items);
   send(res, 200, { sent: items.length, list: settings.bringListName });
+});
+
+route("POST", "/api/shopping/ah", async (req, res) => {
+  const body = await readJson(req);
+  const items = openItems(weekParam(body.week));
+  await ah(store).addToList(items);
+  send(res, 200, { sent: items.length });
 });
 
 route("GET", "/api/bring/lists", async (_req, res) => {
@@ -480,7 +494,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
 const server = createServer((req, res) => {
   handle(req, res).catch((err: unknown) => {
-    const status = err instanceof HttpError || err instanceof AiError || err instanceof BringError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof AiError || err instanceof BringError || err instanceof AhError ? err.status : 500;
     if (status === 500) console.error(`${req.method} ${req.url}:`, err);
     else if (status >= 500) console.warn(`${req.method} ${req.url}: ${(err as Error).message}`);
     if (!res.headersSent) send(res, status, { error: status === 500 ? "Internal server error" : (err as Error).message });
@@ -490,7 +504,7 @@ const server = createServer((req, res) => {
 
 server.requestTimeout = 5 * 60_000; // photo imports can take a while
 server.listen(PORT, () => {
-  console.log(`food-planner listening on :${PORT} (data: ${DATA_DIR}, ai: ${aiEnabled()}, bring: ${bringEnabled()})`);
+  console.log(`food-planner listening on :${PORT} (data: ${DATA_DIR}, ai: ${aiEnabled()}, bring: ${bringEnabled()}, ah: ${ahEnabled(store)})`);
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

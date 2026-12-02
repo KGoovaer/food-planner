@@ -106,6 +106,10 @@ export class Store {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS secrets (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
   }
 
@@ -287,5 +291,16 @@ export class Store {
       if (key in DEFAULT_SETTINGS && value !== undefined) stmt.run(key, JSON.stringify(value));
     }
     return this.getSettings();
+  }
+
+  // --- secrets (tokens; never exposed through the API) ---
+
+  getSecret(key: string): string | null {
+    const r = this.db.prepare("SELECT value FROM secrets WHERE key = ?").get(key);
+    return r ? String(r.value) : null;
+  }
+
+  setSecret(key: string, value: string): void {
+    this.db.prepare("INSERT INTO secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 }

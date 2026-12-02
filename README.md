@@ -8,7 +8,7 @@ Plan the week's meals from your phone, import recipes in seconds and turn the pl
   - **Pasted text** and sites that block bots go through Claude as well.
   - Always lands in an editor first so you can check it before saving.
 - **Week planner**: Monday–Sunday, per-meal servings (ingredients scale), notes like "eating out", move meals between days.
-- **Shopping list**: ingredients of the week merged and summed (`600 g` + `0.5 kg` → `1.1 kg`), pantry basics (oil, salt, …) kept aside with a "Need" button, extra items, tick off while shopping, share as text or **send to Bring!**.
+- **Shopping list**: ingredients of the week merged and summed (`600 g` + `0.5 kg` → `1.1 kg`), pantry basics (oil, salt, …) kept aside with a "Need" button, extra items, tick off while shopping, share as text, **send to Bring!** or **add it to your Albert Heijn list** (ah.be).
 - **Find something to cook**: filter on protein (poultry, beef & red meat, pork, lamb, fish, seafood, vegetarian), *healthy*, *easy* (few ingredients, short method), *child-friendly* (not spicy, raw, offal, spirits or acquired tastes; kid favourites), cooking time, mains vs desserts, classics, chef and tags; sort A–Z, quickest first or "not cooked lately". The same quick filters are in the meal picker. These facts are derived from each recipe's ingredients, tags and title (`src/classify.ts`), so they also apply to recipes you add later – add the tag `dessert` or `healthy` to correct a recipe.
 - **Cooking**: servings scaler, tap-to-tick ingredients and steps, *cook mode* keeps the screen on.
 - Mobile-first PWA (installable, works with patchy reception in the shop), light/dark mode.
@@ -24,6 +24,7 @@ src/ingredients.ts  ingredient parsing (NL/EN units), scaling, shopping list agg
 src/scrape.ts       HelloFresh / JSON-LD recipe extraction
 src/ai.ts           Claude: photos, text, bot-protected pages
 src/bring.ts        Bring! API client
+src/ah.ts           Albert Heijn Belgium API client (shopping list)
 src/planner.ts      weeks + shopping list for a week
 web/                PWA
 ```
@@ -45,6 +46,7 @@ npm run typecheck
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | |
 | `ANTHROPIC_EFFORT` | `medium` | `low` / `medium` / `high` |
 | `BRING_EMAIL`, `BRING_PASSWORD` | – | Enables "Send to Bring!" (pick the list in Settings) |
+| `AH_REFRESH_TOKEN` | – | Enables "AH": adds the shopping list to your Albert Heijn (ah.be) list. See Notes |
 | `TZ` | `Europe/Brussels` (image) | Determines "today" |
 
 There is no login: the app is meant to sit behind the homelab's internal gateway / Tailscale.
@@ -58,3 +60,7 @@ Pushing to `main` runs the tests and publishes `ghcr.io/kgoovaer/food-planner:la
 - The Bring! integration uses Bring!'s unofficial API (same calls as the [bring-api](https://github.com/miaucl/bring-api) Python library). Item names that match Bring!'s catalog in the list's language get Bring!'s icons; the rest are added as custom items with the amount as specification.
 - Ingredient editor format: one ingredient per line (`200 g kipfilet`, `1½ el olijfolie`, `2 cloves garlic, minced`); lines below a `Pantry:` line are basics you usually have at home.
 - `node scripts/make-icons.ts` regenerates the PNG app icons.
+- The Albert Heijn integration uses AH Belgium's unofficial mobile API (`api.ah.be`, documented by [appie-go](https://github.com/gwillem/appie-go/blob/main/doc/albertheijn_api.md)). Items are added to "Mijn lijst" as free text with just the ingredient name (AH's product search finds nothing once an amount like `600 g` is in the text); plain counts become the item quantity. The AH app suggests products for each entry, and you fill the basket and pick a delivery slot there.
+  - Get a token: `go run github.com/gwillem/appie-go/cmd/appie@latest --site be login`, log in in the browser, then take `refresh_token` from `~/.config/appie/config.json` and set it as `AH_REFRESH_TOKEN`.
+  - AH rotates the refresh token on every use, so the app keeps the latest one in its database; the env value only seeds it. After logging in again, set the new token and restart. The CLI's copy stops working once the app has used it.
+

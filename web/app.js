@@ -4,7 +4,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const view = $("#view");
 
 const state = {
-  status: { ai: false, bring: false },
+  status: { ai: false, bring: false, ah: false },
   recipes: null, // cached list for pickers
   draft: null, // recipe draft coming from an import, consumed by the editor
   draftImage: null, // { data, mediaType, dataUrl } to upload after saving the draft
@@ -1282,7 +1282,12 @@ async function viewShopping({ query, isCurrent }) {
           ? `<button class="btn" data-action="bring" ${todo.length ? "" : "disabled"}>${ICONS.cart} ${settings.bringListUuid ? `Send ${todo.length} to Bring!` : "Set up Bring!"}</button>`
           : ""
       }
-      <button class="btn secondary ${state.status.bring ? "share" : ""}" data-action="share" aria-label="Share list" ${todo.length ? "" : "disabled"}>${ICONS.share}${state.status.bring ? "" : " Share list"}</button>
+      ${
+        state.status.ah
+          ? `<button class="btn ${state.status.bring ? "secondary compact" : ""}" data-action="ah" ${todo.length ? "" : "disabled"}>${ICONS.cart} ${state.status.bring ? "AH" : `Send ${todo.length} to AH`}</button>`
+          : ""
+      }
+      <button class="btn secondary ${state.status.bring || state.status.ah ? "share" : ""}" data-action="share" aria-label="Share list" ${todo.length ? "" : "disabled"}>${ICONS.share}${state.status.bring || state.status.ah ? "" : " Share list"}</button>
     </div>`;
 
   bindWeekNav((w) => go(`#/shopping?week=${w}`, { replace: true }), data.week);
@@ -1337,6 +1342,15 @@ async function viewShopping({ query, isCurrent }) {
       el.disabled = false;
     }
   };
+  state.actions.ah = async (el) => {
+    el.disabled = true;
+    try {
+      const res = await api("POST", "/api/shopping/ah", { week: data.week });
+      toast(`Added ${res.sent} item${res.sent === 1 ? "" : "s"} to your AH list – open the AH app to fill the basket`);
+    } finally {
+      el.disabled = false;
+    }
+  };
   state.actions.share = async () => {
     const lines = [
       ...data.items.filter((i) => !i.checked).map((i) => `• ${i.name}${i.amountText ? ` – ${i.amountText}` : ""}`),
@@ -1383,6 +1397,15 @@ async function viewSettings({ isCurrent }) {
                  <select class="input" name="bringList" id="bring-list"><option value="">Loading lists…</option></select></label>`
             : `<p class="muted small" style="margin:0">Not configured. Set <code>BRING_EMAIL</code> and <code>BRING_PASSWORD</code> on the server to send shopping lists to Bring!.</p>`
         }
+      </div>
+
+      <div class="card settings-group">
+        <h3 style="margin:0 0 8px">Albert Heijn</h3>
+        <p class="small" style="margin:0"><span class="status-dot ${state.status.ah ? "ok" : ""}"></span>${
+          state.status.ah
+            ? "Connected – “AH” on the shopping list adds the items to your AH list (ah.be)."
+            : "Not connected – set <code>AH_REFRESH_TOKEN</code> on the server to send shopping lists to your Albert Heijn list."
+        }</p>
       </div>
 
       <div class="card settings-group">
