@@ -9,7 +9,9 @@ import { formatIngredientsText, parseIngredientsText, type Ingredient } from "./
 import { absoluteUrl, extractRecipe, fetchPage, pageText, readLimited, type RecipeDraft } from "./scrape.ts";
 import { AiError, aiEnabled, recipeFromImages, recipeFromText, recipeFromUrl, type ImageInput } from "./ai.ts";
 import { BringError, bring, bringEnabled } from "./bring.ts";
-import { AhError, ah, ahEnabled } from "./ah.ts";
+import { AhError, ahEnabled } from "./ah.ts";
+import { hermesEnabled } from "./hermes.ts";
+import { basketProposal, searchForLine, sendBasket, type SendLine } from "./ahbasket.ts";
 import { HelloFresh, HelloFreshError, type BoxMeal } from "./hellofresh.ts";
 import { addDays, isDate, shoppingForWeek, today, weekStart } from "./planner.ts";
 import { classify } from "./classify.ts";
@@ -206,7 +208,7 @@ const route = (method: string, path: string, handler: Handler) =>
   routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, "([^/]+)")}$`), handler });
 
 route("GET", "/api/status", async (_req, res) => {
-  send(res, 200, { ai: aiEnabled(), bring: bringEnabled(), ah: ahEnabled(store), hellofresh: hellofresh.connected(), today: today() });
+  send(res, 200, { ai: aiEnabled(), bring: bringEnabled(), ah: ahEnabled(store), hermes: hermesEnabled(), hellofresh: hellofresh.connected(), today: today() });
 });
 
 route("GET", "/api/recipes", async (_req, res) => {
@@ -390,11 +392,38 @@ route("POST", "/api/shopping/bring", async (req, res) => {
   send(res, 200, { sent: items.length, list: settings.bringListName });
 });
 
-route("POST", "/api/shopping/ah", async (req, res) => {
+route("GET", "/api/ah/basket", async (_req, res, _p, url) => {
+  send(res, 200, { week: weekParam(url.searchParams.get("week")), lines: await basketProposal(store, weekParam(url.searchParams.get("week"))) });
+});
+
+route("GET", "/api/ah/search", async (_req, res, _p, url) => {
+  const q = str(url.searchParams.get("q"), 100);
+  if (!q) throw new HttpError(400, "Search for something");
+  send(res, 200, await searchForLine(store, weekParam(url.searchParams.get("week")), str(url.searchParams.get("key"), 200), q));
+});
+
+route("POST", "/api/ah/basket", async (req, res) => {
   const body = await readJson(req);
-  const items = openItems(weekParam(body.week));
-  await ah(store).addToList(items);
-  send(res, 200, { sent: items.length });
+  if (!Array.isArray(body.lines)) throw new HttpError(400, "lines must be a list");
+  const lines: SendLine[] = body.lines.slice(0, 200).map((l: any) => {
+    const p = l?.product ?? {};
+    if (!Number.isInteger(p.id) || typeof p.title !== "string") throw new HttpError(400, "Invalid product");
+    return {
+      key: str(l.key, 200),
+      quantity: Math.max(0, Math.min(99, Math.floor(Number(l.quantity) || 0))),
+      product: {
+        id: p.id,
+        title: str(p.title, 200),
+        unitSize: str(p.unitSize ?? "", 50),
+        price: typeof p.price === "number" ? p.price : null,
+        image: typeof p.image === "string" && p.image.startsWith("https://") ? p.image.slice(0, 500) : null,
+        bonus: typeof p.bonus === "string" ? str(p.bonus, 100) : null,
+        previouslyBought: Boolean(p.previouslyBought),
+        orderable: p.orderable !== false,
+      },
+    };
+  });
+  send(res, 200, await sendBasket(store, lines.filter((l) => l.key)));
 });
 
 route("GET", "/api/bring/lists", async (_req, res) => {

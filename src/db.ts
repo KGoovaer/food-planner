@@ -1,6 +1,7 @@
 // SQLite persistence (node:sqlite). Ingredients, steps and tags are stored as JSON columns on the recipe.
 
 import { DatabaseSync } from "node:sqlite";
+import type { AhProduct } from "./ahmatch.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Ingredient } from "./ingredients.ts";
@@ -105,6 +106,11 @@ export class Store {
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ah_choices (
+        key TEXT PRIMARY KEY,
+        product TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE TABLE IF NOT EXISTS secrets (
         key TEXT PRIMARY KEY,
@@ -291,6 +297,19 @@ export class Store {
       if (key in DEFAULT_SETTINGS && value !== undefined) stmt.run(key, JSON.stringify(value));
     }
     return this.getSettings();
+  }
+
+  // --- Albert Heijn product per ingredient (shopping list key) ---
+
+  getAhChoices(): Map<string, AhProduct> {
+    const rows = this.db.prepare("SELECT key, product FROM ah_choices").all();
+    return new Map(rows.map((r) => [String(r.key), JSON.parse(String(r.product)) as AhProduct]));
+  }
+
+  setAhChoice(key: string, product: AhProduct): void {
+    this.db
+      .prepare("INSERT INTO ah_choices (key, product) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET product = excluded.product, updated_at = datetime('now')")
+      .run(key, JSON.stringify(product));
   }
 
   // --- secrets (tokens; never exposed through the API) ---

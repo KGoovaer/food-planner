@@ -574,6 +574,17 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .bring-bar .btn.share { flex: none; width: 52px; padding: 0; }
 .bring-bar .btn.compact { flex: none; padding: 0 16px; }
 
+.ah-line { display: flex; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.ah-line:last-child { border-bottom: 0; }
+.ah-line .body { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.ah-line .name { font-weight: 600; }
+.ah-line .product { overflow-wrap: anywhere; }
+.ah-line .row { margin-top: 2px; }
+.ah-line .stepper button { width: 32px; height: 32px; }
+.ah-line.skipped { opacity: 0.5; }
+.ah-line .badge { display: inline-block; padding: 1px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 0.75rem; font-weight: 600; }
+.option[disabled] { opacity: 0.5; }
+
 details.collapsible > summary {
   list-style: none;
   display: flex;
