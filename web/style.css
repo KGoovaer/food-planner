@@ -572,6 +572,7 @@ textarea.input { resize: vertical; line-height: 1.5; }
 }
 .bring-bar .btn { flex: 1; box-shadow: var(--shadow); }
 .bring-bar .btn.share { flex: none; width: 52px; padding: 0; }
+.bring-bar .btn.compact { flex: none; padding: 0 16px; }
 
 details.collapsible > summary {
   list-style: none;
