@@ -1408,6 +1408,11 @@ async function viewSettings({ isCurrent }) {
         }</p>
       </div>
 
+      <div class="card settings-group" id="hf-card">
+        <h3 style="margin:0 0 8px">HelloFresh</h3>
+        <div id="hf-body"><p class="muted small" style="margin:0">Loading…</p></div>
+      </div>
+
       <div class="card settings-group">
         <h3 style="margin:0 0 8px">AI recipe reading</h3>
         <p class="small" style="margin:0"><span class="status-dot ${state.status.ai ? "ok" : ""}"></span>${
@@ -1435,6 +1440,8 @@ async function viewSettings({ isCurrent }) {
       });
   }
 
+  renderHelloFresh();
+
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const form = e.target;
@@ -1450,6 +1457,50 @@ async function viewSettings({ isCurrent }) {
       toast(err.message, true);
     }
   });
+}
+
+/** HelloFresh login (magic link) and box sync, inside Settings. */
+async function renderHelloFresh(step = null) {
+  const box = $("#hf-body");
+  if (!box) return;
+  const hf = await api("GET", "/api/hellofresh").catch(() => ({ connected: false }));
+  if (hf.connected) {
+    box.innerHTML = `<p class="small" style="margin:0 0 10px"><span class="status-dot ok"></span>Connected as ${esc(hf.email ?? "")}. The meals in your box are imported every 6 hours (tag <code>hellofresh</code>).</p>
+      <div style="display:flex;gap:8px"><button type="button" class="btn" id="hf-sync">Sync now</button><button type="button" class="btn" id="hf-logout">Disconnect</button></div>
+      <div id="hf-result" class="small muted" style="margin-top:8px"></div>`;
+    $("#hf-sync").onclick = async () => {
+      $("#hf-result").textContent = "Syncing…";
+      try {
+        const r = await api("POST", "/api/hellofresh/sync");
+        $("#hf-result").innerHTML = r.meals.length
+          ? r.meals.map((m) => `${m.recipeId ? "✓" : "✗"} ${esc(m.name)} <span class="muted">(${esc(m.week)})${m.error ? ` – ${esc(m.error)}` : ""}</span>`).join("<br>")
+          : `No meals selected in ${esc(r.weeks.join(" / "))}.`;
+        state.recipes = null;
+      } catch (err) {
+        $("#hf-result").textContent = err.message;
+      }
+    };
+    $("#hf-logout").onclick = async () => { await api("DELETE", "/api/hellofresh"); renderHelloFresh(); };
+    return;
+  }
+  if (step === "link") {
+    box.innerHTML = `<p class="small" style="margin:0 0 8px">HelloFresh sent you an e-mail. <b>Don't open the link</b>: long-press the login button in the mail, choose <i>Copy link</i> and paste it here (it only works once).</p>
+      <input class="input" id="hf-link" placeholder="https://…hellofresh…" autocomplete="off">
+      <div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn" id="hf-finish">Connect</button><button type="button" class="btn" id="hf-restart">Send a new link</button></div>`;
+    $("#hf-finish").onclick = async () => {
+      try { await api("POST", "/api/hellofresh/finish", { link: $("#hf-link").value }); toast("HelloFresh connected"); renderHelloFresh(); }
+      catch (err) { toast(err.message, true); }
+    };
+    $("#hf-restart").onclick = () => renderHelloFresh();
+    return;
+  }
+  box.innerHTML = `<p class="small" style="margin:0 0 8px">Import the meals in your HelloFresh box automatically. You log in with a link HelloFresh e-mails you; no password is stored.</p>
+    <input class="input" id="hf-email" type="email" placeholder="HelloFresh account e-mail" autocomplete="email">
+    <button type="button" class="btn" id="hf-start" style="margin-top:8px">Send login link</button>`;
+  $("#hf-start").onclick = async () => {
+    try { await api("POST", "/api/hellofresh/login", { email: $("#hf-email").value }); renderHelloFresh("link"); }
+    catch (err) { toast(err.message, true); }
+  };
 }
 
 // ---------- boot ----------

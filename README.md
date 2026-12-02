@@ -7,6 +7,7 @@ Plan the week's meals from your phone, import recipes in seconds and turn the pl
   - **Cookbook photos**: snap one or more pages; Claude reads the recipe (ingredients, method, servings, time). The first photo can become the recipe picture.
   - **Pasted text** and sites that block bots go through Claude as well.
   - Always lands in an editor first so you can check it before saving.
+- **HelloFresh box**: log in once with a magic link (Settings → HelloFresh); the meals in the box arriving now and in next week's box are imported every 6 hours (tag `hellofresh`), ready to plan.
 - **Week planner**: Monday–Sunday, per-meal servings (ingredients scale), notes like "eating out", move meals between days.
 - **Shopping list**: ingredients of the week merged and summed (`600 g` + `0.5 kg` → `1.1 kg`), pantry basics (oil, salt, …) kept aside with a "Need" button, extra items, tick off while shopping, share as text, **send to Bring!** or **add it to your Albert Heijn list** (ah.be).
 - **Find something to cook**: filter on protein (poultry, beef & red meat, pork, lamb, fish, seafood, vegetarian), *healthy*, *easy* (few ingredients, short method), *child-friendly* (not spicy, raw, offal, spirits or acquired tastes; kid favourites), cooking time, mains vs desserts, classics, chef and tags; sort A–Z, quickest first or "not cooked lately". The same quick filters are in the meal picker. These facts are derived from each recipe's ingredients, tags and title (`src/classify.ts`), so they also apply to recipes you add later – add the tag `dessert` or `healthy` to correct a recipe.
@@ -25,6 +26,7 @@ src/scrape.ts       HelloFresh / JSON-LD recipe extraction
 src/ai.ts           Claude: photos, text, bot-protected pages
 src/bring.ts        Bring! API client
 src/ah.ts           Albert Heijn Belgium API client (shopping list)
+src/hellofresh.ts   HelloFresh Belgium client (magic-link login, box contents)
 src/planner.ts      weeks + shopping list for a week
 web/                PWA
 ```
@@ -57,6 +59,7 @@ Pushing to `main` runs the tests and publishes `ghcr.io/kgoovaer/food-planner:la
 
 ## Notes
 
+- HelloFresh has no public API. The client uses the website's own `/gw/` gateway like [pyhellofresh](https://github.com/pantherale0/pyhellofresh): passwordless login, `/gw/api/customers/me/deliveries` for the box weeks, `/gw/my-deliveries/menu` for the chosen meals. Recipes come from their public hellofresh.be page through the normal scraper. The rotating refresh token is kept in the database. `HELLOFRESH_BASE_URL` / `HELLOFRESH_COUNTRY` / `HELLOFRESH_LOCALE` default to Belgium (`https://www.hellofresh.be`, `BE`, `nl-BE`).
 - The Bring! integration uses Bring!'s unofficial API (same calls as the [bring-api](https://github.com/miaucl/bring-api) Python library). Item names that match Bring!'s catalog in the list's language get Bring!'s icons; the rest are added as custom items with the amount as specification.
 - Ingredient editor format: one ingredient per line (`200 g kipfilet`, `1½ el olijfolie`, `2 cloves garlic, minced`); lines below a `Pantry:` line are basics you usually have at home.
 - `node scripts/make-icons.ts` regenerates the PNG app icons.

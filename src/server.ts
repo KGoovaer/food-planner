@@ -10,6 +10,7 @@ import { absoluteUrl, extractRecipe, fetchPage, pageText, readLimited, type Reci
 import { AiError, aiEnabled, recipeFromImages, recipeFromText, recipeFromUrl, type ImageInput } from "./ai.ts";
 import { BringError, bring, bringEnabled } from "./bring.ts";
 import { AhError, ah, ahEnabled } from "./ah.ts";
+import { HelloFresh, HelloFreshError, type BoxMeal } from "./hellofresh.ts";
 import { addDays, isDate, shoppingForWeek, today, weekStart } from "./planner.ts";
 import { classify } from "./classify.ts";
 
@@ -205,7 +206,7 @@ const route = (method: string, path: string, handler: Handler) =>
   routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, "([^/]+)")}$`), handler });
 
 route("GET", "/api/status", async (_req, res) => {
-  send(res, 200, { ai: aiEnabled(), bring: bringEnabled(), ah: ahEnabled(store), today: today() });
+  send(res, 200, { ai: aiEnabled(), bring: bringEnabled(), ah: ahEnabled(store), hellofresh: hellofresh.connected(), today: today() });
 });
 
 route("GET", "/api/recipes", async (_req, res) => {
@@ -400,6 +401,78 @@ route("GET", "/api/bring/lists", async (_req, res) => {
   send(res, 200, await bring().lists());
 });
 
+// HelloFresh: which meals are in the box; they're imported into the recipe library (tag "hellofresh")
+
+const hellofresh = new HelloFresh(store);
+
+/** A box meal's recipe in the library: same HelloFresh recipe id in the source URL, else same title with the tag. */
+function libraryMatch(meal: BoxMeal): number | null {
+  const recipes = store.listRecipes();
+  const byId = meal.hfId && recipes.find((r) => r.sourceUrl?.includes(meal.hfId));
+  if (byId) return byId.id;
+  const title = meal.name.trim().toLowerCase();
+  return recipes.find((r) => r.tags.includes("hellofresh") && r.title.trim().toLowerCase() === title)?.id ?? null;
+}
+
+async function importBoxMeal(meal: BoxMeal): Promise<number> {
+  if (!meal.url) throw new HttpError(422, `No recipe page for ${meal.name}`);
+  const draft = await importFromUrl(meal.url);
+  const recipe = store.createRecipe(
+    recipeInput({ ...draft, title: draft.title || meal.name, image: draft.image ?? meal.image, sourceType: "url", tags: [...draft.tags, "hellofresh"] }),
+  );
+  if (recipe.image?.startsWith("http")) void localizeImage(recipe.id, recipe.image);
+  return recipe.id;
+}
+
+/** Imports every box meal that isn't in the library yet; returns the box with library ids and planned dates. */
+async function syncBox(importMissing: boolean) {
+  const box = await hellofresh.box();
+  const meals = [];
+  for (const meal of box.meals) {
+    let recipeId = libraryMatch(meal);
+    let error: string | null = null;
+    if (!recipeId && importMissing) {
+      try {
+        recipeId = await importBoxMeal(meal);
+      } catch (err) {
+        error = (err as Error).message;
+      }
+    }
+    const planned = recipeId ? store.recipeHistory(today()).get(recipeId) ?? null : null;
+    meals.push({ ...meal, recipeId, planned, error });
+  }
+  return { weeks: box.weeks, meals };
+}
+
+route("GET", "/api/hellofresh", async (_req, res) => {
+  send(res, 200, { connected: hellofresh.connected(), email: hellofresh.email() });
+});
+
+route("POST", "/api/hellofresh/login", async (req, res) => {
+  const email = str((await readJson(req)).email, 200);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, "Enter the e-mail address of your HelloFresh account");
+  await hellofresh.startLogin(email);
+  send(res, 200, { ok: true });
+});
+
+route("POST", "/api/hellofresh/finish", async (req, res) => {
+  await hellofresh.finishLogin(str((await readJson(req)).link, 4000));
+  send(res, 200, { connected: true, email: hellofresh.email() });
+});
+
+route("DELETE", "/api/hellofresh", async (_req, res) => {
+  hellofresh.logout();
+  send(res, 200, { ok: true });
+});
+
+route("GET", "/api/hellofresh/box", async (_req, res) => {
+  send(res, 200, await syncBox(false));
+});
+
+route("POST", "/api/hellofresh/sync", async (_req, res) => {
+  send(res, 200, await syncBox(true));
+});
+
 // Settings
 
 route("GET", "/api/settings", async (_req, res) => {
@@ -494,7 +567,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
 const server = createServer((req, res) => {
   handle(req, res).catch((err: unknown) => {
-    const status = err instanceof HttpError || err instanceof AiError || err instanceof BringError || err instanceof AhError ? err.status : 500;
+    const status = err instanceof HttpError || err instanceof AiError || err instanceof BringError || err instanceof AhError || err instanceof HelloFreshError ? err.status : 500;
     if (status === 500) console.error(`${req.method} ${req.url}:`, err);
     else if (status >= 500) console.warn(`${req.method} ${req.url}: ${(err as Error).message}`);
     if (!res.headersSent) send(res, status, { error: status === 500 ? "Internal server error" : (err as Error).message });
@@ -503,6 +576,15 @@ const server = createServer((req, res) => {
 });
 
 server.requestTimeout = 5 * 60_000; // photo imports can take a while
+
+// New HelloFresh boxes land in the recipe library without anyone opening the app.
+const HF_SYNC_MS = 6 * 3600_000;
+setInterval(() => {
+  if (!hellofresh.connected()) return;
+  syncBox(true)
+    .then((b) => console.log(`hellofresh sync: ${b.meals.length} meals in ${b.weeks.join(", ")}`))
+    .catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
+}, HF_SYNC_MS).unref();
 server.listen(PORT, () => {
   console.log(`food-planner listening on :${PORT} (data: ${DATA_DIR}, ai: ${aiEnabled()}, bring: ${bringEnabled()}, ah: ${ahEnabled(store)})`);
 });

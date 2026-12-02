@@ -300,6 +300,10 @@ export class Store {
     return r ? String(r.value) : null;
   }
 
+  deleteSecret(key: string): void {
+    this.db.prepare("DELETE FROM secrets WHERE key = ?").run(key);
+  }
+
   setSecret(key: string, value: string): void {
     this.db.prepare("INSERT INTO secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
