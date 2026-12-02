@@ -6,7 +6,7 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store, type RecipeInput, type Settings } from "./db.ts";
 import { formatIngredientsText, parseIngredientsText, type Ingredient } from "./ingredients.ts";
-import { absoluteUrl, extractRecipe, fetchPage, pageText, readLimited, type RecipeDraft } from "./scrape.ts";
+import { absoluteUrl, extractRecipe, fetchPage, hfRecipeDraft, pageText, readLimited, type RecipeDraft } from "./scrape.ts";
 import { AiError, aiEnabled, recipeFromImages, recipeFromText, recipeFromUrl, type ImageInput } from "./ai.ts";
 import { BringError, bring, bringEnabled } from "./bring.ts";
 import { AhError, ahEnabled } from "./ah.ts";
@@ -444,8 +444,10 @@ function libraryMatch(meal: BoxMeal): number | null {
 }
 
 async function importBoxMeal(meal: BoxMeal): Promise<number> {
-  if (!meal.url) throw new HttpError(422, `No recipe page for ${meal.name}`);
-  const draft = await importFromUrl(meal.url);
+  // The menu only carries a recipe id; the recipe API returns the object the recipe page embeds.
+  const raw = await hellofresh.recipe(meal.hfId);
+  const draft = hfRecipeDraft(raw, HelloFresh.pageUrl(raw), store.getSettings().defaultServings);
+  if (!draft) throw new HttpError(422, `HelloFresh returned no ingredients for ${meal.name}`);
   const recipe = store.createRecipe(
     recipeInput({ ...draft, title: draft.title || meal.name, image: draft.image ?? meal.image, sourceType: "url", tags: [...draft.tags, "hellofresh"] }),
   );
@@ -465,6 +467,7 @@ async function syncBox(importMissing: boolean) {
         recipeId = await importBoxMeal(meal);
       } catch (err) {
         error = (err as Error).message;
+        console.warn(`hellofresh import ${meal.name}: ${error}`);
       }
     }
     meals.push({ ...meal, recipeId, error });

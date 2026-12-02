@@ -195,7 +195,7 @@ export function recipeFromJsonLd(html: string, url: string | null): RecipeDraft 
 
 interface HfIngredient { id: string; name: string; shipped?: boolean }
 interface HfYield { yields: number; ingredients: { id: string; amount: number | null; unit: string | null }[] }
-interface HfRecipe {
+export interface HfRecipe {
   name: string;
   headline?: string;
   description?: string;
@@ -219,7 +219,12 @@ export function recipeFromHelloFresh(html: string, url: string | null, preferred
   } catch {
     return null;
   }
-  if (!r || !Array.isArray(r.yields) || !Array.isArray(r.ingredients) || r.yields.length === 0) return null;
+  return r ? hfRecipeDraft(r, url, preferredServings) : null;
+}
+
+/** A HelloFresh recipe object (page data or the /gw/recipes API, same shape) as a draft for the preferred servings. */
+export function hfRecipeDraft(r: HfRecipe, url: string | null, preferredServings = 2): RecipeDraft | null {
+  if (!Array.isArray(r.yields) || !Array.isArray(r.ingredients) || r.yields.length === 0) return null;
 
   const y = r.yields.find((x) => x.yields === preferredServings) ?? r.yields[0];
   const byId = new Map(r.ingredients.map((i) => [i.id, i]));

@@ -191,6 +191,17 @@ export class HelloFresh {
     return parseMenu(await this.get("/gw/my-deliveries/menu", params), week);
   }
 
+  /** Full recipe (ingredients per serving count, steps), the same object the recipe page embeds. */
+  async recipe(id: string): Promise<any> {
+    if (!/^[\w-]+$/.test(id)) throw new HelloFreshError("Invalid HelloFresh recipe id", 400);
+    return this.get(`/gw/recipes/recipes/${id}`, { country: COUNTRY, locale: LOCALE });
+  }
+
+  /** Public page of a recipe, for the library's source link. */
+  static pageUrl(r: { websiteUrl?: string; slug?: string; id?: string }): string | null {
+    return r.websiteUrl ?? (r.id ? `${BASE}/recipes/${r.slug ?? "recept"}-${r.id}` : null);
+  }
+
   /** Meals in the box arriving now (latest locked week) and in the next one, if already chosen. */
   async box(now = new Date()): Promise<{ weeks: string[]; deliveries: Record<string, string | null>; meals: BoxMeal[] }> {
     const current = isoWeek(now);
