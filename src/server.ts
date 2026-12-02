@@ -12,7 +12,7 @@ import { BringError, bring, bringEnabled } from "./bring.ts";
 import { AhError, ahEnabled } from "./ah.ts";
 import { hermesEnabled } from "./hermes.ts";
 import { basketProposal, searchForLine, sendBasket, type SendLine } from "./ahbasket.ts";
-import { HelloFresh, HelloFreshError, type BoxMeal } from "./hellofresh.ts";
+import { HelloFresh, HelloFreshError, autoPlan, type BoxMeal } from "./hellofresh.ts";
 import { addDays, isDate, shoppingForWeek, today, weekStart } from "./planner.ts";
 import { classify } from "./classify.ts";
 
@@ -467,10 +467,33 @@ async function syncBox(importMissing: boolean) {
         error = (err as Error).message;
       }
     }
-    const planned = recipeId ? store.recipeHistory(today()).get(recipeId) ?? null : null;
-    meals.push({ ...meal, recipeId, planned, error });
+    meals.push({ ...meal, recipeId, error });
   }
-  return { weeks: box.weeks, meals };
+  if (importMissing) planBox(box.deliveries, meals);
+  const history = store.recipeHistory(today());
+  return {
+    weeks: box.weeks,
+    deliveries: box.deliveries,
+    meals: meals.map((m) => ({ ...m, planned: m.recipeId ? history.get(m.recipeId) ?? null : null })),
+  };
+}
+
+/** Box meals that were never auto-planned and aren't planned yet go on free days from the delivery day on. */
+function planBox(deliveries: Record<string, string | null>, meals: (BoxMeal & { recipeId: number | null })[]) {
+  const t = today();
+  const history = store.recipeHistory(t);
+  const candidates = meals
+    .filter((m) => m.recipeId && !store.wasAutoPlanned(`${m.week}:${m.hfId}`))
+    .filter((m) => !history.get(m.recipeId!)?.next)
+    .map((m) => ({ key: `${m.week}:${m.hfId}`, recipeId: m.recipeId!, week: m.week, proteins: classify(store.getRecipe(m.recipeId!)!).proteins }));
+  if (!candidates.length) return;
+  const taken = new Set(store.listPlan(t, addDays(t, 21)).map((e) => e.date));
+  const servings = store.getSettings().defaultServings;
+  for (const p of autoPlan(candidates, deliveries, taken, t)) {
+    store.addPlanEntry({ date: p.date, recipeId: p.recipeId, note: "", servings });
+    store.markAutoPlanned(p.key);
+    console.log(`hellofresh: planned recipe ${p.recipeId} on ${p.date}`);
+  }
 }
 
 route("GET", "/api/hellofresh", async (_req, res) => {
@@ -486,6 +509,7 @@ route("POST", "/api/hellofresh/login", async (req, res) => {
 
 route("POST", "/api/hellofresh/finish", async (req, res) => {
   await hellofresh.finishLogin(str((await readJson(req)).link, 4000));
+  void syncBox(true).catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
   send(res, 200, { connected: true, email: hellofresh.email() });
 });
 
@@ -614,6 +638,9 @@ setInterval(() => {
     .then((b) => console.log(`hellofresh sync: ${b.meals.length} meals in ${b.weeks.join(", ")}`))
     .catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
 }, HF_SYNC_MS).unref();
+setTimeout(() => {
+  if (hellofresh.connected()) syncBox(true).catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
+}, 60_000).unref();
 server.listen(PORT, () => {
   console.log(`food-planner listening on :${PORT} (data: ${DATA_DIR}, ai: ${aiEnabled()}, bring: ${bringEnabled()}, ah: ${ahEnabled(store)})`);
 });
