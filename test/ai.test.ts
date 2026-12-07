@@ -87,7 +87,8 @@ test("nutrition estimate sends title, servings and ingredients and returns one s
     ingredients: [{ quantity: 600, unit: "g", name: "kipfilet" }, { quantity: 300, unit: "g", name: "rijst" }],
   });
   const req = requests.at(-1)!;
-  assert.equal(req.body.model, "claude-opus-5-5");
+  assert.equal(req.body.model, "claude-sonnet-5-5");
+  assert.equal(req.body.output_config.effort, "low");
   assert.deepEqual(Object.keys(req.body.output_config.format.schema.properties).sort(), ["carbs", "fat", "kcal", "protein"]);
   const text = req.body.messages[0].content[0].text;
   assert.match(text, /Kip curry/);
