@@ -10,6 +10,9 @@ import type { RecipeDraft } from "./scrape.ts";
 
 const MODEL = process.env.ANTHROPIC_MODEL || "claude-opus-5-5";
 const EFFORT = (process.env.ANTHROPIC_EFFORT || "medium") as "low" | "medium" | "high";
+/** Nutrition estimates are many small calls (one per recipe): a cheaper model and low effort do. */
+const NUTRITION_MODEL = process.env.ANTHROPIC_NUTRITION_MODEL || "claude-sonnet-5-5";
+const NUTRITION_EFFORT = (process.env.ANTHROPIC_NUTRITION_EFFORT || "low") as "low" | "medium" | "high";
 
 let client: Anthropic | null = null;
 
@@ -106,6 +109,7 @@ async function ask<S extends z.ZodType>(
   system: string,
   content: Anthropic.Beta.Messages.BetaContentBlockParam[],
   tools?: Anthropic.Beta.Messages.BetaToolUnion[],
+  { model = MODEL, effort = EFFORT }: { model?: string; effort?: "low" | "medium" | "high" } = {},
 ): Promise<z.infer<S>> {
   try {
     const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [{ role: "user", content }];
@@ -113,12 +117,12 @@ async function ask<S extends z.ZodType>(
     // Server tools (web fetch) can pause a long turn; resume by sending the paused turn back.
     for (let continuation = 0; ; continuation++) {
       response = await getClient().beta.messages.parse({
-        model: MODEL,
+        model,
         max_tokens: 16000,
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
         thinking: { type: "adaptive" },
-        output_config: { effort: EFFORT, format: betaZodOutputFormat(schema) },
+        output_config: { effort, format: betaZodOutputFormat(schema) },
         system,
         tools,
         messages,
@@ -187,7 +191,7 @@ export async function estimateNutrition(recipe: { title: string; servings: numbe
   const lines = recipe.ingredients.map((i) => `- ${formatIngredient(i)}`).join("\n") || "(no ingredients listed)";
   const n = await ask(NutritionSchema, NUTRITION_SYSTEM, [
     { type: "text", text: `Recipe: ${recipe.title}\nServings: ${recipe.servings}\nIngredients (for all ${recipe.servings} servings):\n${lines}\n\nEstimate the nutrition per serving.` },
-  ]);
+  ], undefined, { model: NUTRITION_MODEL, effort: NUTRITION_EFFORT });
   const nutrition = cleanNutrition({ ...n, source: "estimate" });
   if (!nutrition) throw new AiError("The model returned an implausible nutrition estimate.");
   return nutrition;

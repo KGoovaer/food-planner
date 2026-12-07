@@ -53,6 +53,8 @@ npm run typecheck
 | `ANTHROPIC_API_KEY` | – | Enables photo / text import and the fallback for bot-protected sites |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | |
 | `ANTHROPIC_EFFORT` | `medium` | `low` / `medium` / `high` |
+| `ANTHROPIC_NUTRITION_MODEL` | `claude-sonnet-5-5` | Per-serving nutrition estimates (one call per recipe) |
+| `ANTHROPIC_NUTRITION_EFFORT` | `low` | |
 | `BRING_EMAIL`, `BRING_PASSWORD` | – | Enables "Send to Bring!" (pick the list in Settings) |
 | `AH_REFRESH_TOKEN` | – | Enables "AH": adds the shopping list to your Albert Heijn (ah.be) list. See Notes |
 | `HERMES_URL`, `HERMES_API_KEY` | – | Hermes agent API server (OpenAI-compatible); picks AH products for new ingredients. Without it a heuristic picks |
