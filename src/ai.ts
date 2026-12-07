@@ -4,7 +4,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { Ingredient } from "./ingredients.ts";
-import { canonicalUnit } from "./ingredients.ts";
+import { canonicalUnit, formatIngredient } from "./ingredients.ts";
+import { cleanNutrition, type Nutrition } from "./nutrition.ts";
 import type { RecipeDraft } from "./scrape.ts";
 
 const MODEL = process.env.ANTHROPIC_MODEL || "claude-opus-5-5";
@@ -30,6 +31,13 @@ export class AiError extends Error {
   }
 }
 
+const NutritionSchema = z.object({
+  kcal: z.number().describe("Energy in kcal for one serving"),
+  protein: z.number().describe("Protein in grams for one serving"),
+  carbs: z.number().describe("Carbohydrates in grams for one serving"),
+  fat: z.number().describe("Fat in grams for one serving"),
+});
+
 const RecipeSchema = z.object({
   found: z.boolean().describe("false when the input does not contain a recipe"),
   title: z.string(),
@@ -47,6 +55,9 @@ const RecipeSchema = z.object({
   ),
   steps: z.array(z.string()).describe("Method steps in order, one paragraph per step, in the recipe's language"),
   tags: z.array(z.string()).describe("Up to 5 short lowercase tags (cuisine, main ingredient, course)"),
+  nutrition: NutritionSchema.nullable().describe(
+    "Nutrition for ONE serving: the values printed with the recipe when they are per serving, otherwise your estimate from the ingredients; null if there is no recipe",
+  ),
 });
 
 type ExtractedRecipe = z.infer<typeof RecipeSchema>;
@@ -78,6 +89,7 @@ function toDraft(r: ExtractedRecipe, sourceUrl: string | null): RecipeDraft {
     ingredients,
     steps: r.steps.map((s) => s.trim()).filter(Boolean),
     tags: r.tags.map((t) => t.toLowerCase().trim()).filter(Boolean).slice(0, 5),
+    nutrition: cleanNutrition({ ...r.nutrition, source: "estimate" }),
   };
 }
 
@@ -85,6 +97,16 @@ async function extract(
   content: Anthropic.Beta.Messages.BetaContentBlockParam[],
   tools?: Anthropic.Beta.Messages.BetaToolUnion[],
 ): Promise<ExtractedRecipe> {
+  return ask(RecipeSchema, SYSTEM, content, tools);
+}
+
+/** One structured-output call with the shared model settings; API failures become AiErrors. */
+async function ask<S extends z.ZodType>(
+  schema: S,
+  system: string,
+  content: Anthropic.Beta.Messages.BetaContentBlockParam[],
+  tools?: Anthropic.Beta.Messages.BetaToolUnion[],
+): Promise<z.infer<S>> {
   try {
     const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [{ role: "user", content }];
     let response;
@@ -96,8 +118,8 @@ async function extract(
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
         thinking: { type: "adaptive" },
-        output_config: { effort: EFFORT, format: betaZodOutputFormat(RecipeSchema) },
-        system: SYSTEM,
+        output_config: { effort: EFFORT, format: betaZodOutputFormat(schema) },
+        system,
         tools,
         messages,
       });
@@ -107,8 +129,8 @@ async function extract(
     if (response.stop_reason === "pause_turn") throw new AiError("Fetching the page took too long.");
     if (response.stop_reason === "refusal") throw new AiError("The model declined to process this input.", 422);
     if (response.stop_reason === "max_tokens") throw new AiError("The recipe was too long to extract in one go.", 422);
-    if (!response.parsed_output) throw new AiError("Could not read a recipe from the model output.");
-    return response.parsed_output;
+    if (!response.parsed_output) throw new AiError("Could not read the model output.");
+    return response.parsed_output as z.infer<S>;
   } catch (err) {
     if (err instanceof AiError) throw err;
     if (err instanceof Anthropic.AuthenticationError) throw new AiError("Anthropic API key is invalid.", 503);
@@ -154,4 +176,19 @@ export async function recipeFromUrl(url: string): Promise<RecipeDraft> {
 export async function recipeFromText(text: string, sourceUrl: string | null = null): Promise<RecipeDraft> {
   const intro = sourceUrl ? `Text of the web page ${sourceUrl}:` : "Recipe text:";
   return toDraft(await extract([{ type: "text", text: `${intro}\n\n<document>\n${text}\n</document>\n\nExtract the recipe.` }]), sourceUrl);
+}
+
+const NUTRITION_SYSTEM = `You are a nutritionist estimating the nutrition of home-cooked recipes for a meal planner.
+Estimate energy (kcal), protein, carbohydrates and fat in grams for ONE serving, from the ingredient amounts divided by the number of servings.
+Use typical values for raw ingredients as listed (cooked weight only when stated). Ingredients without an amount (salt, pepper, oil "to taste") count as a modest typical amount.`;
+
+/** Claude's estimate of one serving's kcal and macros from title, servings and ingredients. */
+export async function estimateNutrition(recipe: { title: string; servings: number; ingredients: Ingredient[] }): Promise<Nutrition> {
+  const lines = recipe.ingredients.map((i) => `- ${formatIngredient(i)}`).join("\n") || "(no ingredients listed)";
+  const n = await ask(NutritionSchema, NUTRITION_SYSTEM, [
+    { type: "text", text: `Recipe: ${recipe.title}\nServings: ${recipe.servings}\nIngredients (for all ${recipe.servings} servings):\n${lines}\n\nEstimate the nutrition per serving.` },
+  ]);
+  const nutrition = cleanNutrition({ ...n, source: "estimate" });
+  if (!nutrition) throw new AiError("The model returned an implausible nutrition estimate.");
+  return nutrition;
 }

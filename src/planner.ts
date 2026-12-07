@@ -1,7 +1,7 @@
 // Week arithmetic and turning a week's meal plan into a shopping list.
 
-import { buildShoppingList, scaleIngredients, type ShoppingItem, type ShoppingSource } from "./ingredients.ts";
-import type { ShoppingExtra, Store } from "./db.ts";
+import { buildShoppingList, canonicalUnit, scaleIngredients, type Ingredient, type ShoppingItem, type ShoppingSource } from "./ingredients.ts";
+import type { ShoppingExtra, SourceItem, Store } from "./db.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -38,6 +38,13 @@ export interface ShoppingView {
   items: (ShoppingItem & { checked: boolean; needed: boolean })[];
   pantry: (ShoppingItem & { checked: boolean; needed: boolean })[];
   extras: ShoppingExtra[];
+  sources: { source: string; label: string; count: number }[]; // other apps' lines merged into `items` / `pantry`
+}
+
+/** Another app's line ("560 g Rolled oats", "7 pc Banana", "2 slices Bread") as an ingredient. */
+export function sourceIngredient(item: SourceItem): Ingredient {
+  const unit = canonicalUnit(item.unit) ?? item.unit.toLowerCase();
+  return { quantity: item.quantity, unit: unit === "piece" ? "" : unit, name: item.name };
 }
 
 export function shoppingForWeek(store: Store, week: string): ShoppingView {
@@ -54,6 +61,8 @@ export function shoppingForWeek(store: Store, week: string): ShoppingView {
     const ingredients = entry.box ? recipe.ingredients.filter((i) => i.pantry) : recipe.ingredients;
     if (ingredients.length) sources.push({ recipe: recipe.title, ingredients: scaleIngredients(ingredients, factor) });
   }
+  const external = store.listShoppingSources(from).filter((s) => s.items.length);
+  for (const s of external) sources.push({ recipe: s.label, source: s.source, ingredients: s.items.map(sourceIngredient) });
   const settings = store.getSettings();
   const checks = store.shoppingChecks(from);
   const all = buildShoppingList(sources, settings.pantryStaples).map((item) => ({
@@ -71,5 +80,6 @@ export function shoppingForWeek(store: Store, week: string): ShoppingView {
     items: all.filter((i) => !i.pantry || i.needed),
     pantry: all.filter((i) => i.pantry && !i.needed),
     extras: store.listExtras(from),
+    sources: external.map((s) => ({ source: s.source, label: s.label, count: s.items.length })),
   };
 }

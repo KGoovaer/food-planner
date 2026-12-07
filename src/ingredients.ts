@@ -289,7 +289,8 @@ export function scaleIngredients(ings: Ingredient[], factor: number): Ingredient
 
 export interface ShoppingSource {
   ingredients: Ingredient[];
-  recipe: string;
+  recipe: string; // recipe title, or the label of another app's list
+  source?: string; // slug of another app (e.g. "kettlebell-planner") when the lines come from there
 }
 
 export interface ShoppingAmount {
@@ -303,6 +304,7 @@ export interface ShoppingItem {
   amounts: ShoppingAmount[];
   amountText: string;
   recipes: string[];
+  sources: string[]; // other apps (slugs) that contributed to this line
   pantry: boolean;
 }
 
@@ -338,10 +340,11 @@ export function buildShoppingList(sources: ShoppingSource[], staples: string[] =
       if (!key) continue;
       let item = items.get(key);
       if (!item) {
-        item = { key, name: ing.name, amounts: [], amountText: "", recipes: [], pantry: false, allPantry: true };
+        item = { key, name: ing.name, amounts: [], amountText: "", recipes: [], sources: [], pantry: false, allPantry: true };
         items.set(key, item);
       }
       if (!item.recipes.includes(source.recipe)) item.recipes.push(source.recipe);
+      if (source.source && !item.sources.includes(source.source)) item.sources.push(source.source);
       if (!ing.pantry) item.allPantry = false;
       if (ing.quantity === null) continue;
       const def = UNITS[ing.unit] ?? { base: ing.unit, factor: 1 };

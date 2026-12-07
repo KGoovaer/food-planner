@@ -699,3 +699,15 @@ details.collapsible[open] > summary::after { content: "Hide"; }
 .badges.long .badge-chip { min-height: 28px; padding: 0 10px; font-size: 0.85rem; }
 .option .badges { flex: none; flex-direction: column; margin: 0; }
 .option .badges .badge-chip { padding: 0 4px; background: transparent; font-size: 0.9rem; }
+
+/* nutrition per serving */
+.nutrition { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.nutrition .muted { font-size: 0.85rem; }
+.nutrition-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.nutrition-row label { display: flex; flex-direction: column; gap: 2px; }
+.nutrition-row small { color: var(--muted); font-size: 0.75rem; text-align: center; }
+#nutrition-hint .btn { margin-left: 6px; }
+
+/* lines from another app (e.g. Kettlebell Planner) on the shopping list */
+.src-chip { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 0.7rem; font-weight: 700; vertical-align: 1px; }
+.section .src-count { margin-left: 6px; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--muted); }

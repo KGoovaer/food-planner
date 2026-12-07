@@ -5,6 +5,7 @@ import type { AhProduct } from "./ahmatch.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Ingredient } from "./ingredients.ts";
+import type { Nutrition } from "./nutrition.ts";
 
 export interface Recipe {
   id: number;
@@ -20,11 +21,12 @@ export interface Recipe {
   steps: string[];
   notes: string;
   favorite: boolean;
+  nutrition: Nutrition | null; // per serving
   createdAt: string;
   updatedAt: string;
 }
 
-export type RecipeInput = Omit<Recipe, "id" | "createdAt" | "updatedAt">;
+export type RecipeInput = Omit<Recipe, "id" | "createdAt" | "updatedAt" | "nutrition"> & { nutrition?: Nutrition | null };
 
 export interface PlanEntry {
   id: number;
@@ -40,6 +42,19 @@ export interface ShoppingExtra {
   week: string;
   text: string;
   checked: boolean;
+}
+
+/** A line another app (e.g. Kettlebell Planner) puts on a week's shopping list. */
+export interface SourceItem {
+  name: string;
+  quantity: number | null;
+  unit: string;
+}
+
+export interface ShoppingSourceList {
+  source: string; // slug
+  label: string;
+  items: SourceItem[];
 }
 
 export interface Settings {
@@ -117,6 +132,14 @@ export class Store {
         key TEXT PRIMARY KEY,
         at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+      CREATE TABLE IF NOT EXISTS shopping_sources (
+        week TEXT NOT NULL,
+        source TEXT NOT NULL,
+        label TEXT NOT NULL,
+        items TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (week, source)
+      );
       CREATE TABLE IF NOT EXISTS secrets (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -130,6 +153,8 @@ export class Store {
         SELECT 1 FROM hellofresh_planned h JOIN recipes r ON r.source_url LIKE '%' || substr(h.key, instr(h.key, ':') + 1)
         WHERE r.id = plan.recipe_id)`);
     }
+    const recipeCols = this.db.prepare("PRAGMA table_info(recipes)").all().map((c) => String(c.name));
+    if (!recipeCols.includes("nutrition")) this.db.exec("ALTER TABLE recipes ADD COLUMN nutrition TEXT"); // JSON, per serving
   }
 
   // --- recipes ---
@@ -149,6 +174,7 @@ export class Store {
       steps: JSON.parse(String(r.steps)),
       notes: String(r.notes),
       favorite: Boolean(r.favorite),
+      nutrition: r.nutrition ? JSON.parse(String(r.nutrition)) : null,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -166,8 +192,8 @@ export class Store {
   createRecipe(input: RecipeInput): Recipe {
     const res = this.db
       .prepare(
-        `INSERT INTO recipes (title, description, servings, total_minutes, image, source_url, source_type, tags, ingredients, steps, notes, favorite)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO recipes (title, description, servings, total_minutes, image, source_url, source_type, tags, ingredients, steps, notes, favorite, nutrition)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(...this.recipeValues(input));
     return this.getRecipe(Number(res.lastInsertRowid))!;
@@ -177,10 +203,14 @@ export class Store {
     this.db
       .prepare(
         `UPDATE recipes SET title = ?, description = ?, servings = ?, total_minutes = ?, image = ?, source_url = ?, source_type = ?,
-           tags = ?, ingredients = ?, steps = ?, notes = ?, favorite = ?, updated_at = datetime('now') WHERE id = ?`,
+           tags = ?, ingredients = ?, steps = ?, notes = ?, favorite = ?, nutrition = ?, updated_at = datetime('now') WHERE id = ?`,
       )
       .run(...this.recipeValues(input), id);
     return this.getRecipe(id);
+  }
+
+  setRecipeNutrition(id: number, nutrition: Nutrition | null): void {
+    this.db.prepare("UPDATE recipes SET nutrition = ?, updated_at = datetime('now') WHERE id = ?").run(nutrition ? JSON.stringify(nutrition) : null, id);
   }
 
   setRecipeImage(id: number, image: string | null): void {
@@ -205,6 +235,7 @@ export class Store {
       JSON.stringify(r.steps),
       r.notes,
       r.favorite ? 1 : 0,
+      r.nutrition ? JSON.stringify(r.nutrition) : null,
     ] as const;
   }
 
@@ -298,6 +329,30 @@ export class Store {
 
   deleteExtra(id: number): void {
     this.db.prepare("DELETE FROM shopping_extras WHERE id = ?").run(id);
+  }
+
+  // --- shopping lines from other apps, per week and source ---
+
+  /** Replaces all lines of `source` for `week`. */
+  setShoppingSource(week: string, source: string, label: string, items: SourceItem[]): void {
+    this.db
+      .prepare(
+        `INSERT INTO shopping_sources (week, source, label, items) VALUES (?, ?, ?, ?)
+         ON CONFLICT(week, source) DO UPDATE SET label = excluded.label, items = excluded.items, updated_at = datetime('now')`,
+      )
+      .run(week, source, label, JSON.stringify(items));
+  }
+
+  getShoppingSource(week: string, source: string): ShoppingSourceList | null {
+    const r = this.db.prepare("SELECT * FROM shopping_sources WHERE week = ? AND source = ?").get(week, source);
+    return r ? { source: String(r.source), label: String(r.label), items: JSON.parse(String(r.items)) } : null;
+  }
+
+  listShoppingSources(week: string): ShoppingSourceList[] {
+    return this.db
+      .prepare("SELECT * FROM shopping_sources WHERE week = ? ORDER BY source")
+      .all(week)
+      .map((r) => ({ source: String(r.source), label: String(r.label), items: JSON.parse(String(r.items)) }));
   }
 
   // --- settings ---

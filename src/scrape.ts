@@ -2,6 +2,7 @@
 // amounts and marks pantry items), then any schema.org/Recipe JSON-LD, which most recipe sites publish.
 
 import { parseIngredient, type Ingredient } from "./ingredients.ts";
+import { nutritionFromHelloFresh, nutritionFromJsonLd, type HfNutrient, type Nutrition } from "./nutrition.ts";
 
 export interface RecipeDraft {
   title: string;
@@ -14,6 +15,7 @@ export interface RecipeDraft {
   steps: string[];
   tags: string[];
   notes?: string;
+  nutrition?: Nutrition | null; // per serving
 }
 
 const BROWSER_HEADERS = {
@@ -188,6 +190,7 @@ export function recipeFromJsonLd(html: string, url: string | null): RecipeDraft 
       ingredients,
       steps: instructions(r.recipeInstructions),
       tags: tagList(r.recipeCategory, r.recipeCuisine, r.keywords),
+      nutrition: nutritionFromJsonLd(r.nutrition),
     };
   }
   return null;
@@ -208,6 +211,7 @@ export interface HfRecipe {
   tags?: { name?: string }[];
   cuisines?: { name?: string }[];
   websiteUrl?: string;
+  nutrition?: HfNutrient[]; // per serving
 }
 
 export function recipeFromHelloFresh(html: string, url: string | null, preferredServings = 2): RecipeDraft | null {
@@ -257,6 +261,7 @@ export function hfRecipeDraft(r: HfRecipe, url: string | null, preferredServings
     ingredients,
     steps,
     tags: tagList(["hellofresh"], (r.cuisines ?? []).map((c) => c.name)),
+    nutrition: nutritionFromHelloFresh(r.nutrition),
   };
 }
 
@@ -342,6 +347,8 @@ function extractStructured(html: string, url: string | null): RecipeDraft | null
       image: ld.image ?? hf.image,
       description: hf.description || ld.description,
       totalMinutes: Math.max(ld.totalMinutes ?? 0, hf.totalMinutes ?? 0) || null,
+      // HelloFresh's JSON-LD nutrition is built from the same per-serving data as its recipe object.
+      nutrition: hf.nutrition ?? (ld.nutrition ? { ...ld.nutrition, source: "hellofresh" } : null),
     };
   }
   return hf ?? ld;

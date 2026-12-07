@@ -2,12 +2,13 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, writeFile, mkdir, unlink, stat } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Store, type RecipeInput, type Settings } from "./db.ts";
+import { Store, type RecipeInput, type Settings, type SourceItem } from "./db.ts";
 import { formatIngredientsText, parseIngredientsText, type Ingredient } from "./ingredients.ts";
 import { absoluteUrl, extractRecipe, fetchPage, hfRecipeDraft, pageText, readLimited, type RecipeDraft } from "./scrape.ts";
-import { AiError, aiEnabled, recipeFromImages, recipeFromText, recipeFromUrl, type ImageInput } from "./ai.ts";
+import { AiError, aiEnabled, estimateNutrition, recipeFromImages, recipeFromText, recipeFromUrl, type ImageInput } from "./ai.ts";
+import { cleanNutrition, type Nutrition } from "./nutrition.ts";
 import { BringError, bring, bringEnabled } from "./bring.ts";
 import { AhError, ahEnabled } from "./ah.ts";
 import { hermesEnabled } from "./hermes.ts";
@@ -22,7 +23,7 @@ const WEB_DIR = fileURLToPath(new URL("../web/", import.meta.url));
 const IMAGE_DIR = join(DATA_DIR, "images");
 const MAX_BODY = 40 * 1024 * 1024;
 
-const store = new Store(DATA_DIR);
+export const store = new Store(DATA_DIR);
 
 class HttpError extends Error {
   status: number;
@@ -83,6 +84,15 @@ function cleanIngredients(v: unknown): Ingredient[] {
     .filter((i) => i.name);
 }
 
+/** `undefined` keeps the current value, null / "" clears it; anything else must be complete. Defaults to source "manual". */
+function nutritionInput(v: unknown, existing: Nutrition | null = null): Nutrition | null {
+  if (v === undefined) return existing;
+  if (v === null || v === "") return null;
+  const n = cleanNutrition(v);
+  if (!n) throw new HttpError(400, "Invalid nutrition: kcal, protein, carbs and fat must be numbers ≥ 0");
+  return n;
+}
+
 /** Accepts either structured fields or the editor's text fields (ingredientsText / stepsText). */
 function recipeInput(body: Record<string, unknown>, existing?: RecipeInput): RecipeInput {
   const title = str(body.title, 300);
@@ -115,6 +125,7 @@ function recipeInput(body: Record<string, unknown>, existing?: RecipeInput): Rec
     steps,
     notes: str(body.notes, 5000),
     favorite: body.favorite === undefined ? existing?.favorite ?? false : Boolean(body.favorite),
+    nutrition: nutritionInput(body.nutrition, existing?.nutrition),
   };
 }
 
@@ -192,7 +203,7 @@ async function importFromUrl(url: string): Promise<RecipeDraft & { method: strin
     throw new HttpError(422, "No recipe data found on that page (AI fallback is not configured).");
   }
   const draft = await recipeFromText(pageText(html), url);
-  return { ...draft, image: draft.image ?? structured?.image ?? ogImage(html, url), method: "ai" };
+  return { ...draft, image: draft.image ?? structured?.image ?? ogImage(html, url), nutrition: structured?.nutrition ?? draft.nutrition, method: "ai" };
 }
 
 function ogImage(html: string, pageUrl: string): string | null {
@@ -253,7 +264,11 @@ route("PATCH", "/api/recipes/:id", async (req, res, [rid]) => {
   const existing = store.getRecipe(id(rid));
   if (!existing) throw new HttpError(404, "Recipe not found");
   const body = await readJson(req);
-  const recipe = store.updateRecipe(existing.id, { ...existing, favorite: body.favorite === undefined ? existing.favorite : Boolean(body.favorite) })!;
+  const recipe = store.updateRecipe(existing.id, {
+    ...existing,
+    favorite: body.favorite === undefined ? existing.favorite : Boolean(body.favorite),
+    nutrition: nutritionInput(body.nutrition, existing.nutrition),
+  })!;
   send(res, 200, withText(recipe));
 });
 
@@ -274,6 +289,49 @@ route("POST", "/api/recipes/:id/image", async (req, res, [rid]) => {
   store.setRecipeImage(existing.id, image);
   await removeLocalImage(existing.image);
   send(res, 200, { image });
+});
+
+// Nutrition: Claude's per-serving estimate for recipes that came without one.
+
+route("POST", "/api/recipes/:id/nutrition/estimate", async (_req, res, [rid]) => {
+  const existing = store.getRecipe(id(rid));
+  if (!existing) throw new HttpError(404, "Recipe not found");
+  store.setRecipeNutrition(existing.id, await estimateNutrition(existing));
+  send(res, 200, withText(store.getRecipe(existing.id)!));
+});
+
+/** One-shot "estimate missing nutrition": runs in the background, one recipe at a time, skipping failures. */
+const backfill = { running: false, done: 0, failed: 0, total: 0 };
+const missingNutrition = () => store.listRecipes().filter((r) => !r.nutrition);
+
+async function runBackfill(): Promise<void> {
+  const todo = missingNutrition();
+  Object.assign(backfill, { running: true, done: 0, failed: 0, total: todo.length });
+  try {
+    for (const r of todo) {
+      const current = store.getRecipe(r.id);
+      if (!current || current.nutrition) continue;
+      try {
+        store.setRecipeNutrition(current.id, await estimateNutrition(current));
+        backfill.done++;
+      } catch (err) {
+        backfill.failed++;
+        console.warn(`nutrition estimate for recipe ${current.id}: ${(err as Error).message}`);
+      }
+    }
+  } finally {
+    backfill.running = false;
+  }
+}
+
+route("GET", "/api/nutrition/backfill", async (_req, res) => {
+  send(res, 200, { ...backfill, missing: missingNutrition().length });
+});
+
+route("POST", "/api/nutrition/backfill", async (_req, res) => {
+  if (!aiEnabled()) throw new HttpError(503, "AI is not configured (set ANTHROPIC_API_KEY).");
+  if (!backfill.running) void runBackfill();
+  send(res, 202, { ...backfill, missing: missingNutrition().length });
 });
 
 route("POST", "/api/import/url", async (req, res) => {
@@ -307,7 +365,7 @@ route("GET", "/api/plan", async (_req, res, _p, url) => {
     const r = e.recipeId ? store.getRecipe(e.recipeId) : null;
     return {
       ...e,
-      recipe: r ? { id: r.id, title: r.title, image: r.image, totalMinutes: r.totalMinutes, servings: r.servings } : null,
+      recipe: r ? { id: r.id, title: r.title, image: r.image, totalMinutes: r.totalMinutes, servings: r.servings, nutrition: r.nutrition } : null,
     };
   });
   send(res, 200, { from, to, today: today(), entries });
@@ -373,6 +431,55 @@ route("PUT", "/api/shopping/extras/:id", async (req, res, [eid]) => {
 route("DELETE", "/api/shopping/extras/:id", async (_req, res, [eid]) => {
   store.deleteExtra(id(eid));
   send(res, 200, { ok: true });
+});
+
+// Lines other apps put on a week's list (Kettlebell Planner: its meal-plan ingredients). PUT replaces the source's lines.
+
+const SOURCE_RE = /^[a-z0-9-]{1,40}$/;
+const MAX_SOURCE_ITEMS = 300;
+
+function sourceParam(v: string): string {
+  if (!SOURCE_RE.test(v)) throw new HttpError(400, "Source must be 1–40 characters a-z, 0-9 or -");
+  return v;
+}
+
+function sourceItems(v: unknown): SourceItem[] {
+  if (!Array.isArray(v)) throw new HttpError(400, "items must be a list");
+  if (v.length > MAX_SOURCE_ITEMS) throw new HttpError(400, `At most ${MAX_SOURCE_ITEMS} items`);
+  return v.map((raw, i) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new HttpError(400, `items[${i}] must be an object`);
+    const o = raw as Record<string, unknown>;
+    const name = typeof o.name === "string" ? o.name.trim() : "";
+    if (!name || name.length > 120) throw new HttpError(400, `items[${i}].name must be 1–120 characters`);
+    let quantity: number | null = null;
+    if (o.quantity !== null && o.quantity !== undefined) {
+      if (typeof o.quantity !== "number" || !Number.isFinite(o.quantity) || o.quantity < 0 || o.quantity > 1_000_000) {
+        throw new HttpError(400, `items[${i}].quantity must be a number ≥ 0 or null`);
+      }
+      quantity = o.quantity > 0 ? o.quantity : null;
+    }
+    if (o.unit !== null && o.unit !== undefined && (typeof o.unit !== "string" || o.unit.length > 20)) {
+      throw new HttpError(400, `items[${i}].unit must be a short text`);
+    }
+    return { name, quantity, unit: typeof o.unit === "string" ? o.unit.trim() : "" };
+  });
+}
+
+route("GET", "/api/shopping/sources/:source", async (_req, res, [source], url) => {
+  const week = weekParam(url.searchParams.get("week"));
+  const list = store.getShoppingSource(week, sourceParam(source));
+  send(res, 200, { week, label: list?.label ?? null, items: list?.items ?? [] });
+});
+
+route("PUT", "/api/shopping/sources/:source", async (req, res, [source], url) => {
+  const slug = sourceParam(source);
+  const week = weekParam(url.searchParams.get("week"));
+  const body = await readJson(req);
+  if (body.label !== undefined && typeof body.label !== "string") throw new HttpError(400, "label must be text");
+  const label = str(body.label, 60) || store.getShoppingSource(week, slug)?.label || slug;
+  const items = sourceItems(body.items);
+  store.setShoppingSource(week, slug, label, items);
+  send(res, 200, { week, count: items.length });
 });
 
 /** Unticked shopping list items and extras of a week, as name + amount. */
@@ -621,7 +728,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   throw new HttpError(404, "Not found");
 }
 
-const server = createServer((req, res) => {
+export const server = createServer((req, res) => {
   handle(req, res).catch((err: unknown) => {
     const status = err instanceof HttpError || err instanceof AiError || err instanceof BringError || err instanceof AhError || err instanceof HelloFreshError ? err.status : 500;
     if (status === 500) console.error(`${req.method} ${req.url}:`, err);
@@ -633,25 +740,31 @@ const server = createServer((req, res) => {
 
 server.requestTimeout = 5 * 60_000; // photo imports can take a while
 
-// New HelloFresh boxes land in the recipe library without anyone opening the app.
-const HF_SYNC_MS = 6 * 3600_000;
-setInterval(() => {
-  if (!hellofresh.connected()) return;
-  syncBox(true)
-    .then((b) => console.log(`hellofresh sync: ${b.meals.length} meals in ${b.weeks.join(", ")}`))
-    .catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
-}, HF_SYNC_MS).unref();
-setTimeout(() => {
-  if (hellofresh.connected()) syncBox(true).catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
-}, 60_000).unref();
-server.listen(PORT, () => {
-  console.log(`food-planner listening on :${PORT} (data: ${DATA_DIR}, ai: ${aiEnabled()}, bring: ${bringEnabled()}, ah: ${ahEnabled(store)})`);
-});
+// Tests import this module (DATA_DIR=":memory:") and listen on their own port.
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) start();
 
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    server.close();
-    store.db.close();
-    process.exit(0);
+function start() {
+  // New HelloFresh boxes land in the recipe library without anyone opening the app.
+  const HF_SYNC_MS = 6 * 3600_000;
+  setInterval(() => {
+    if (!hellofresh.connected()) return;
+    syncBox(true)
+      .then((b) => console.log(`hellofresh sync: ${b.meals.length} meals in ${b.weeks.join(", ")}`))
+      .catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
+  }, HF_SYNC_MS).unref();
+  setTimeout(() => {
+    if (hellofresh.connected()) syncBox(true).catch((err) => console.warn(`hellofresh sync: ${(err as Error).message}`));
+  }, 60_000).unref();
+  server.listen(PORT, () => {
+    console.log(`food-planner listening on :${PORT} (data: ${DATA_DIR}, ai: ${aiEnabled()}, bring: ${bringEnabled()}, ah: ${ahEnabled(store)})`);
   });
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      server.close();
+      store.db.close();
+      process.exit(0);
+    });
+  }
 }
