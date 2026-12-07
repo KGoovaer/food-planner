@@ -146,6 +146,10 @@ function formatAmount(ing, factor) {
   return unit ? `${formatQuantity(q)} ${unit}` : formatQuantity(q);
 }
 
+const NUTRITION_SOURCES = { hellofresh: "HelloFresh", site: "from the site", estimate: "estimated", manual: "entered by hand" };
+/** "≈ 620 kcal · P 38 · C 55 · F 22" (per serving) */
+const nutritionText = (n) => `≈ ${Math.round(n.kcal)} kcal · P ${Math.round(n.protein)} · C ${Math.round(n.carbs)} · F ${Math.round(n.fat)}`;
+
 function thumb(src, cls = "thumb") {
   return src
     ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy">`
@@ -834,6 +838,13 @@ async function viewRecipe({ params, query, isCurrent }) {
       ${historyLabel(recipe.planned) ? `<span>${ICONS.calendar}${recipe.planned.count ? `${recipe.planned.count}× · ` : ""}${historyLabel(recipe.planned)}</span>` : ""}
     </div>
     <div class="badges long">${badges(recipe, { long: true })}</div>
+    ${
+      recipe.nutrition
+        ? `<p class="nutrition"><strong>${esc(nutritionText(recipe.nutrition))}</strong> <span class="muted">per serving · ${esc(NUTRITION_SOURCES[recipe.nutrition.source] || "")}</span></p>`
+        : state.status.ai
+          ? `<p class="nutrition muted">No nutrition yet <button class="btn small secondary" data-action="estimate-nutrition">Estimate</button></p>`
+          : ""
+    }
     ${recipe.tags.length ? `<div class="chips" style="margin-top:10px">${recipe.tags.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : ""}
     ${recipe.description ? `<p class="description">${esc(recipe.description)}</p>` : ""}
 
@@ -886,6 +897,19 @@ async function viewRecipe({ params, query, isCurrent }) {
     state.recipes = null;
   };
   state.actions.plan = () => openPlanPicker(recipe, () => servings);
+  state.actions["estimate-nutrition"] = async (el) => {
+    el.disabled = true;
+    el.textContent = "Estimating…";
+    try {
+      await api("POST", `/api/recipes/${recipe.id}/nutrition/estimate`);
+      state.recipes = null;
+      await render({ keepScroll: true });
+    } catch (err) {
+      el.disabled = false;
+      el.textContent = "Estimate";
+      throw err;
+    }
+  };
   state.actions.menu = () =>
     openSheet(
       `<h3>${esc(recipe.title)}</h3>
@@ -1157,6 +1181,18 @@ async function viewEditor({ params, isCurrent }) {
       <label class="field"><span>Short description</span><textarea class="input" name="description" rows="2">${esc(recipe.description)}</textarea></label>
       <label class="field"><span>Tags</span><input class="input" name="tags" value="${esc(recipe.tags.join(", "))}" placeholder="pasta, vegetarian, quick"></label>
       <label class="field"><span>Notes</span><textarea class="input" name="notes" rows="3" placeholder="Your tweaks, wine pairing, …">${esc(recipe.notes)}</textarea></label>
+      <div class="field">
+        <span>Nutrition per serving</span>
+        <div class="nutrition-row">
+          <label><input class="input" name="kcal" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.kcal ?? "")}"><small>kcal</small></label>
+          <label><input class="input" name="protein" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.protein ?? "")}"><small>protein g</small></label>
+          <label><input class="input" name="carbs" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.carbs ?? "")}"><small>carbs g</small></label>
+          <label><input class="input" name="fat" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.fat ?? "")}"><small>fat g</small></label>
+        </div>
+        <p class="hint" id="nutrition-hint">${
+          recipe.nutrition ? `Source: ${esc(NUTRITION_SOURCES[recipe.nutrition.source] || "")}. Changing a number marks it as entered by hand.` : "Optional. Leave empty if unknown."
+        }${!isNew && !recipe.nutrition && state.status.ai ? ` <button type="button" class="btn small secondary" data-action="estimate-nutrition">Estimate</button>` : ""}</p>
+      </div>
       <label class="field"><span>Source link</span><input class="input" name="sourceUrl" type="url" inputmode="url" value="${esc(recipe.sourceUrl ?? "")}"></label>
       <div class="save-bar">
         <button class="btn" type="submit">${ICONS.check} Save recipe</button>
@@ -1184,11 +1220,42 @@ async function viewEditor({ params, isCurrent }) {
   };
 
   const form = $("#editor");
+  const NUTRIENTS = ["kcal", "protein", "carbs", "fat"];
+  let nutrition = recipe.nutrition || null; // as loaded / estimated; numbers that differ from it are "manual"
+  const nutritionBody = () => {
+    const values = NUTRIENTS.map((k) => form[k].value.trim());
+    if (values.every((v) => v === "")) return null;
+    if (values.some((v) => v === "" || !(Number(v) >= 0))) throw new Error("Fill in all four nutrition numbers (or none)");
+    const n = Object.fromEntries(NUTRIENTS.map((k, i) => [k, Number(values[i])]));
+    const unchanged = nutrition && NUTRIENTS.every((k) => n[k] === Number(nutrition[k]));
+    return { ...n, source: unchanged ? nutrition.source : "manual" };
+  };
+  state.actions["estimate-nutrition"] = async (el) => {
+    el.disabled = true;
+    el.textContent = "Estimating…";
+    try {
+      nutrition = (await api("POST", `/api/recipes/${recipe.id}/nutrition/estimate`)).nutrition;
+      for (const k of NUTRIENTS) form[k].value = nutrition[k];
+      $("#nutrition-hint").textContent = `Source: ${NUTRITION_SOURCES[nutrition.source]}. Changing a number marks it as entered by hand.`;
+      state.recipes = null;
+    } catch (err) {
+      el.disabled = false;
+      el.textContent = "Estimate";
+      throw err;
+    }
+  };
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const button = form.querySelector("button[type=submit]");
+    let nutritionValue;
+    try {
+      nutritionValue = nutritionBody();
+    } catch (err) {
+      return toast(err.message, true);
+    }
     button.disabled = true;
     const body = {
+      nutrition: nutritionValue,
       title: form.title.value,
       servings: form.servings.value,
       totalMinutes: form.totalMinutes.value,
@@ -1229,11 +1296,21 @@ async function viewShopping({ query, isCurrent }) {
   const [data, settings] = await Promise.all([api("GET", `/api/shopping?week=${week}`), api("GET", "/api/settings")]);
   if (!isCurrent()) return;
 
+  // Lines (partly) from another app get a chip; its label is left out of the "from" text.
+  const sourceLabels = new Map((data.sources || []).map((s) => [s.source, s.label]));
+  const SOURCE_CHIPS = { "kettlebell-planner": "KB" };
+  const sourceChip = (slug) => {
+    const label = sourceLabels.get(slug) || slug;
+    const short = SOURCE_CHIPS[slug] || label.split(/[\s-]+/).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
+    return `<span class="src-chip" title="${esc(label)}">${esc(short)}</span>`;
+  };
+  const fromText = (i) => esc(i.recipes.filter((r) => ![...sourceLabels.values()].includes(r)).join(", "));
+  const chips = (i) => (i.sources || []).map(sourceChip).join("");
   const itemRow = (i) => `<div class="item ${i.checked ? "checked" : ""}" data-key="${esc(i.key)}">
       <button class="check" data-action="check" aria-label="Got it">${ICONS.check}</button>
       <div class="body" data-action="check">
-        <div class="name">${esc(i.name)}</div>
-        <div class="from">${i.needed ? "pantry · " : ""}${esc(i.recipes.join(", "))}</div>
+        <div class="name">${esc(i.name)}${chips(i)}</div>
+        <div class="from">${i.needed ? "pantry · " : ""}${fromText(i)}</div>
       </div>
       <span class="amount">${esc(i.amountText)}</span>
       ${i.needed && !i.checked ? `<button class="icon-btn remove" data-action="unneed" aria-label="Don't need">${ICONS.close}</button>` : ""}
@@ -1246,7 +1323,7 @@ async function viewShopping({ query, isCurrent }) {
 
   const todo = [...data.items.filter((i) => !i.checked).map(itemRow), ...data.extras.filter((x) => !x.checked).map(extraRow)];
   const done = [...data.items.filter((i) => i.checked).map(itemRow), ...data.extras.filter((x) => x.checked).map(extraRow)];
-  const nothingPlanned = data.meals === 0 && data.extras.length === 0;
+  const nothingPlanned = data.meals === 0 && data.extras.length === 0 && !data.sources?.length;
 
   view.innerHTML = `
     ${weekNav(data.week)}
@@ -1259,7 +1336,9 @@ async function viewShopping({ query, isCurrent }) {
         ? `<div class="empty">${ICONS.cart}<h3>Nothing planned</h3><p>Plan some meals for this week and the ingredients show up here.</p>
            <a class="btn secondary" href="#/plan?week=${data.week}">Go to the plan</a></div>`
         : `
-      <h2 class="section">To buy · ${todo.length}</h2>
+      <h2 class="section">To buy · ${todo.length}${(data.sources || [])
+        .map((s) => ` <span class="src-count">+ ${s.count} from ${esc(s.label)}</span>`)
+        .join("")}</h2>
       ${data.boxMeals ? `<p class="muted small">📦 ${data.boxMeals} HelloFresh ${data.boxMeals === 1 ? "meal comes" : "meals come"} with the box; only what the box leaves out is listed.</p>` : ""}
       ${todo.length ? `<div class="card list">${todo.join("")}</div>` : `<p class="muted center">All done 🎉</p>`}
       ${
@@ -1268,7 +1347,7 @@ async function viewShopping({ query, isCurrent }) {
              <div class="card list">${data.pantry
                .map(
                  (i) => `<div class="item" data-key="${esc(i.key)}">
-                   <div class="body"><div class="name">${esc(i.name)}</div><div class="from">${esc(i.recipes.join(", "))}</div></div>
+                   <div class="body"><div class="name">${esc(i.name)}${chips(i)}</div><div class="from">${fromText(i)}</div></div>
                    <span class="amount">${esc(i.amountText)}</span>
                    <button class="btn small secondary need" data-action="need">Need</button>
                  </div>`,
@@ -1523,6 +1602,7 @@ async function viewSettings({ isCurrent }) {
         <p class="small" style="margin:0"><span class="status-dot ${state.status.ai ? "ok" : ""}"></span>${
           state.status.ai ? "Enabled – cookbook photos and pasted text can be imported." : "Disabled – set <code>ANTHROPIC_API_KEY</code> on the server to read cookbook photos."
         }</p>
+        ${state.status.ai ? `<div id="nutrition-backfill" class="small" style="margin-top:12px"></div>` : ""}
       </div>
 
       <button class="btn block" type="submit">Save settings</button>
@@ -1546,6 +1626,7 @@ async function viewSettings({ isCurrent }) {
   }
 
   renderHelloFresh();
+  if (state.status.ai) renderBackfill(await api("GET", "/api/nutrition/backfill"));
 
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1562,6 +1643,26 @@ async function viewSettings({ isCurrent }) {
       toast(err.message, true);
     }
   });
+}
+
+/** "Estimate missing nutrition": a one-shot background job on the server; polls while it runs. */
+function renderBackfill(status) {
+  const box = $("#nutrition-backfill");
+  if (!box) return;
+  if (status.running) {
+    box.innerHTML = `<p class="muted" style="margin:0">Estimating nutrition… ${status.done + status.failed} of ${status.total}</p>`;
+    setTimeout(() => api("GET", "/api/nutrition/backfill").then(renderBackfill).catch(() => {}), 3000);
+    return;
+  }
+  const last = status.total ? ` Last run: ${status.done} estimated${status.failed ? `, ${status.failed} failed` : ""}.` : "";
+  box.innerHTML = status.missing
+    ? `<p style="margin:0 0 8px">${status.missing} recipe${status.missing === 1 ? "" : "s"} without nutrition.${last}</p>
+       <button type="button" class="btn small secondary" data-action="backfill-nutrition">Estimate missing nutrition</button>`
+    : `<p class="muted" style="margin:0">Every recipe has nutrition per serving.${last}</p>`;
+  state.actions["backfill-nutrition"] = async () => {
+    state.recipes = null;
+    renderBackfill(await api("POST", "/api/nutrition/backfill"));
+  };
 }
 
 /** HelloFresh login (magic link) and box sync, inside Settings. */

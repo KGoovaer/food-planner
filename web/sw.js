@@ -1,6 +1,6 @@
 // Network-first with a timeout: fresh data when online, the last known plan / shopping list / recipes
 // when the shop has no signal. Recipe images are immutable, so they are served cache-first.
-const CACHE = "food-planner-v2";
+const CACHE = "food-planner-v3";
 const SHELL = ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/icon.svg", "/icon-192.png"];
 const OFFLINE_API = /^\/api\/(plan|shopping|recipes|settings|status)(\/\d+)?$/;
 const TIMEOUT_MS = 6000;

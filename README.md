@@ -11,6 +11,8 @@ Plan the week's meals from your phone, import recipes in seconds and turn the pl
 - **Week planner**: Monday–Sunday, per-meal servings (ingredients scale), notes like "eating out", move meals between days.
 - **Shopping list**: ingredients of the week merged and summed (`600 g` + `0.5 kg` → `1.1 kg`), pantry basics (oil, salt, …) kept aside with a "Need" button, extra items, tick off while shopping, share as text, **send to Bring!** or **shop it at Albert Heijn** (ah.be): a product and number of packs per ingredient (remembered, or picked by Hermes), checked by you, added to your AH list.
 - **Find something to cook**: filter on protein (poultry, beef & red meat, pork, lamb, fish, seafood, vegetarian), *healthy*, *easy* (few ingredients, short method), *child-friendly* (not spicy, raw, offal, spirits or acquired tastes; kid favourites), cooking time, mains vs desserts, classics, chef and tags; sort A–Z, quickest first or "not cooked lately". The same quick filters are in the meal picker. These facts are derived from each recipe's ingredients, tags and title (`src/classify.ts`), so they also apply to recipes you add later – add the tag `dessert` or `healthy` to correct a recipe.
+- **Nutrition per serving** (kcal, protein, carbs, fat): taken from HelloFresh's recipe data (also for box meals) or the site's schema.org data on import, estimated by Claude for photo/text imports, or typed in the editor. Recipes without it get an *Estimate* button (Claude, from title, servings and ingredients); *Settings → Estimate missing nutrition* does all of them once. Each value keeps its source (`hellofresh`, `site`, `estimate`, `manual`).
+- **Lines from other apps**: another app (Kettlebell Planner) can put its own meal-plan ingredients on a week's shopping list. They merge with the recipe ingredients like any other line (pantry, ticking, Bring!, AH) and carry a small chip (*KB*); the header shows "+ 12 from Kettlebell Planner". See [Integrations](#integrations).
 - **Cooking**: servings scaler, tap-to-tick ingredients and steps, *cook mode* keeps the screen on.
 - Mobile-first PWA (installable, works with patchy reception in the shop), light/dark mode.
 
@@ -31,6 +33,7 @@ src/ahbasket.ts     AH basket of a week: remembered/suggested product per line
 src/hermes.ts       Hermes agent: picks AH products (optional)
 src/hellofresh.ts   HelloFresh Belgium client (magic-link login, box contents)
 src/planner.ts      weeks + shopping list for a week
+src/nutrition.ts    per-serving nutrition: HelloFresh / schema.org parsing, validation
 web/                PWA
 ```
 
@@ -56,6 +59,29 @@ npm run typecheck
 | `TZ` | `Europe/Brussels` (image) | Determines "today" |
 
 There is no login: the app is meant to sit behind the homelab's internal gateway / Tailscale.
+
+## Integrations
+
+No auth, like the rest of the API (internal network only). Kettlebell Planner uses both endpoints.
+
+**Planned dinners with nutrition**: `GET /api/plan?start=YYYY-MM-DD&days=N` (week from the Monday of `start`). Each entry's `recipe` (null for notes like "eating out") includes `nutrition` for ONE serving, or null when unknown:
+
+```json
+{ "id": 12, "date": "2026-12-08", "recipeId": 4, "note": "", "servings": 2, "box": false,
+  "recipe": { "id": 4, "title": "Kip curry", "image": "/images/4-….jpg", "totalMinutes": 30, "servings": 2,
+              "nutrition": { "kcal": 620, "protein": 38, "carbs": 55, "fat": 22, "source": "hellofresh" } } }
+```
+
+Macros are grams; `source` is `hellofresh`, `site`, `estimate` or `manual`. Multiply by the entry's `servings` for the whole meal.
+
+**Shopping lines from another app**: `PUT /api/shopping/sources/:source?week=YYYY-MM-DD` replaces all lines of that source for the week (normalised to its Monday; an empty `items` clears them) and answers `{ "week": "2026-12-07", "count": 2 }`.
+
+```json
+{ "label": "Kettlebell Planner",
+  "items": [ { "name": "Rolled oats", "quantity": 560, "unit": "g" }, { "name": "Banana", "quantity": 7, "unit": "pc" } ] }
+```
+
+`:source` is a slug `[a-z0-9-]{1,40}` (`kettlebell-planner`). Units are any the ingredient parser knows (`g`, `kg`, `ml`, `l`, `pc`, `slices`, …); `quantity` may be null. At most 300 items, names up to 120 characters; anything else is a 400. `GET /api/shopping/sources/:source?week=` returns `{ week, label, items }` (`label` null and `items` empty when nothing was sent). Lines with the same name and a compatible unit are summed with the recipe ingredients; `GET /api/shopping` lists each line's contributing `sources` and a per-source `count`.
 
 ## Deployment
 
