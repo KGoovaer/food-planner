@@ -147,8 +147,11 @@ function formatAmount(ing, factor) {
 }
 
 const NUTRITION_SOURCES = { hellofresh: "HelloFresh", site: "from the site", estimate: "estimated", manual: "entered by hand" };
-/** "≈ 620 kcal · P 38 · C 55 · F 22" (per serving) */
-const nutritionText = (n) => `≈ ${Math.round(n.kcal)} kcal · P ${Math.round(n.protein)} · C ${Math.round(n.carbs)} · F ${Math.round(n.fat)}`;
+/** Per-serving values as separate spans: "620 kcal" "38 g protein" "55 g carbs" "22 g fat". */
+const nutritionSpans = (n) =>
+  [`${Math.round(n.kcal)} kcal`, `${Math.round(n.protein)} g protein`, `${Math.round(n.carbs)} g carbs`, `${Math.round(n.fat)} g fat`].map((t) => `<span>${t}</span>`).join("");
+/** Metadata items side by side; empty ones are left out. Items are HTML. */
+const metaRow = (items, cls = "meta") => `<div class="${cls}">${items.filter(Boolean).map((t) => `<span>${t}</span>`).join("")}</div>`;
 
 function thumb(src, cls = "thumb") {
   return src
@@ -195,8 +198,9 @@ async function loadRecipes(force = false) {
 
 // ---------- chrome: title bar, sheet ----------
 
-function setChrome({ title, back = null, actions = "", tab = null }) {
+function setChrome({ title, back = null, actions = "", tab = null, titleOnScroll = false }) {
   $("#title").textContent = title;
+  $(".topbar").classList.toggle("title-on-scroll", titleOnScroll);
   document.title = title === "Food planner" ? title : `${title} · Food planner`;
   const backBtn = $(".topbar .back");
   backBtn.hidden = !back;
@@ -228,7 +232,12 @@ $("#sheet-backdrop").addEventListener("click", closeSheet);
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest("[data-action]");
-  if (!el) return;
+  if (!el) {
+    // Full-row links (rows that also hold their own buttons, so they can't be one <a>).
+    const row = event.target.closest("[data-href]");
+    if (row && !event.target.closest("a, button, input, label")) go(row.dataset.href);
+    return;
+  }
   const name = el.dataset.action;
   if (name === "back") {
     // Only go back in history when the previous entry is ours (not when deep-linked, e.g. via share).
@@ -357,8 +366,8 @@ async function viewPlan({ query, isCurrent }) {
             <button class="icon-btn" data-action="entry-menu" data-id="${e.id}" aria-label="Options">${ICONS.more}</button>
           </div>`;
         }
-        return `<div class="meal" data-entry="${e.id}">
-          <a href="#/recipe/${e.recipe.id}?servings=${e.servings}">${thumb(e.recipe.image)}</a>
+        return `<div class="meal" data-entry="${e.id}" data-href="#/recipe/${e.recipe.id}?servings=${e.servings}">
+          <a href="#/recipe/${e.recipe.id}?servings=${e.servings}" tabindex="-1">${thumb(e.recipe.image)}</a>
           <div class="info">
             <a href="#/recipe/${e.recipe.id}?servings=${e.servings}">${esc(e.recipe.title)}</a>
             <div class="meta">
@@ -374,10 +383,10 @@ async function viewPlan({ query, isCurrent }) {
       <div class="day-head">
         <strong>${fmt(date, { weekday: "long" })}</strong>
         <span class="muted small">${fmt(date, { day: "numeric", month: "short" })}</span>
-        ${date === today ? '<span class="badge">Today</span>' : ""}
+        ${date === today ? '<span class="today-label small">Today</span>' : ""}
+        <button class="icon-btn add-meal" data-action="add-meal" data-date="${date}" aria-label="Add meal" title="Add meal">${ICONS.plus}</button>
       </div>
       ${meals}
-      <button class="add-meal" data-action="add-meal" data-date="${date}">${ICONS.plus} Add meal</button>
     </section>`);
   }
 
@@ -385,7 +394,7 @@ async function viewPlan({ query, isCurrent }) {
   view.innerHTML = `
     ${weekNav(data.from)}
     ${days.join("")}
-    ${planned ? `<a class="btn secondary block" href="#/shopping?week=${data.from}">${ICONS.cart} Shopping list for ${planned} meal${planned > 1 ? "s" : ""}</a>` : ""}
+    ${planned ? `<a class="btn secondary block" href="#/shopping?week=${data.from}">${ICONS.cart} Shopping list</a>` : ""}
   `;
 
   bindWeekNav((week) => go(`#/plan?week=${week}`, { replace: true }), data.from);
@@ -409,7 +418,6 @@ async function viewPlan({ query, isCurrent }) {
       const date = addDays(data.from, i);
       if (date === entry.date || date < addDays(today, -1)) continue;
       dayOptions.push(`<button class="option" data-action="move" data-date="${date}">
-        <span class="ico">${ICONS.calendar}</span>
         <span class="text"><strong>${fmt(date, { weekday: "long", day: "numeric", month: "short" })}</strong></span>
       </button>`);
     }
@@ -418,9 +426,9 @@ async function viewPlan({ query, isCurrent }) {
       <div class="sheet-body"><div class="option-list">
         ${entry.recipe ? `<a class="option" href="#/recipe/${entry.recipe.id}?servings=${entry.servings}"><span class="ico">${ICONS.dish}</span><span class="text"><strong>Open recipe</strong></span></a>` : ""}
         <button class="option" data-action="remove"><span class="ico">${ICONS.trash}</span><span class="text"><strong>Remove from plan</strong></span></button>
-        <h2 class="section">Move to</h2>
-        ${dayOptions.join("")}
-      </div></div>`,
+      </div>
+      <h2 class="section">Move to</h2>
+      <div class="option-list">${dayOptions.join("")}</div></div>`,
       {
         remove: async () => {
           await api("DELETE", `/api/plan/${entry.id}`);
@@ -443,9 +451,8 @@ function weekNav(from) {
   return `<div class="weeknav">
     <button class="icon-btn" data-action="week" data-delta="-7" aria-label="Previous week">${ICONS.chevronLeft}</button>
     <div class="label">
-      <strong>${relativeWeek(from)}</strong>
+      ${isThisWeek ? `<strong>${relativeWeek(from)}</strong>` : `<button class="back-to-week" data-action="week" data-delta="0" title="Back to this week">${relativeWeek(from)}</button>`}
       <span class="muted small">${weekLabel(from)}</span>
-      ${isThisWeek ? "" : `<br><button data-action="week" data-delta="0">Back to this week</button>`}
     </div>
     <button class="icon-btn" data-action="week" data-delta="7" aria-label="Next week">${ICONS.chevronRight}</button>
   </div>`;
@@ -461,15 +468,15 @@ function bindWeekNav(navigate, from) {
 // ---------- recipe filters (shared by the recipe list and the meal picker) ----------
 
 const PROTEINS = [
-  ["vegetarian", "🥦", "Vegetarian"],
-  ["poultry", "🐔", "Poultry"],
-  ["beef", "🐄", "Beef & red meat"],
-  ["pork", "🐖", "Pork"],
-  ["lamb", "🐑", "Lamb"],
-  ["fish", "🐟", "Fish"],
-  ["seafood", "🦐", "Seafood"],
+  ["vegetarian", "Vegetarian"],
+  ["poultry", "Poultry"],
+  ["beef", "Beef & red meat"],
+  ["pork", "Pork"],
+  ["lamb", "Lamb"],
+  ["fish", "Fish"],
+  ["seafood", "Seafood"],
 ];
-const PROTEIN_INFO = Object.fromEntries(PROTEINS.map(([k, icon, label]) => [k, { icon, label }]));
+const PROTEIN_LABEL = Object.fromEntries(PROTEINS);
 const TIMES = [20, 30, 45, 60];
 const CHEF_TAGS = ["jeroen meus", "pascale naessens", "jamie oliver", "ottolenghi", "bbq experience center", "hellofresh"];
 
@@ -520,21 +527,22 @@ const activeCount = (f) =>
   (f.course !== "all" ? 1 : 0) + f.proteins.length + (f.maxTime ? 1 : 0) + (f.healthy ? 1 : 0) + (f.easy ? 1 : 0) + (f.kids ? 1 : 0) + (f.favorite ? 1 : 0) + f.tags.length;
 
 /** Quick toggle chips; `data-action="quick"` with a data-key the handler understands. */
+const EASY_TIP = "Few ingredients, short method";
 function quickChips(f, { withFilterButton = false } = {}) {
-  const chip = (key, label, on) => `<button class="chip ${on ? "active" : ""}" data-action="quick" data-key="${key}">${label}</button>`;
+  const chip = (key, label, on, tip = "") => `<button class="chip ${on ? "active" : ""}" data-action="quick" data-key="${key}"${tip ? ` title="${tip}"` : ""}>${label}</button>`;
   const n = activeCount(f);
   return [
-    withFilterButton ? `<button class="chip ${n ? "active" : ""}" data-action="filters">${ICONS.filter} Filters${n ? ` · ${n}` : ""}</button>` : "",
+    withFilterButton ? `<button class="chip ${n ? "active" : ""}" data-action="filters">${ICONS.filter} Filters${n ? ` <span class="count">${n}</span>` : ""}</button>` : "",
     chip("course:main", "Mains", f.course === "main"),
-    chip("course:dessert", "🍰 Desserts", f.course === "dessert"),
-    chip("course:kamado", "🔥 Kamado", f.course === "kamado"),
-    chip("tag:classic", "🏠 Classics", f.tags.includes("classic")),
-    chip("time:30", "⏱ ≤ 30 min", f.maxTime === 30),
-    chip("healthy", "🥗 Healthy", f.healthy),
-    chip("easy", "⚡ Easy", f.easy),
-    chip("kids", "🧒 Kids", f.kids),
-    ...PROTEINS.map(([k, icon, label]) => chip(`protein:${k}`, `${icon} ${label}`, f.proteins.includes(k))),
-    withFilterButton ? chip("favorite", "★ Favorites", f.favorite) : "",
+    chip("course:dessert", "Desserts", f.course === "dessert"),
+    chip("course:kamado", "Kamado", f.course === "kamado"),
+    chip("tag:classic", "Classics", f.tags.includes("classic")),
+    chip("time:30", "≤ 30 min", f.maxTime === 30),
+    chip("healthy", "Healthy", f.healthy),
+    chip("easy", "Easy", f.easy, EASY_TIP),
+    chip("kids", "Child-friendly", f.kids),
+    ...PROTEINS.map(([k, label]) => chip(`protein:${k}`, label, f.proteins.includes(k))),
+    withFilterButton ? chip("favorite", "Favorites", f.favorite) : "",
   ].join("");
 }
 
@@ -547,14 +555,16 @@ function toggleQuick(f, key) {
   else if (kind === "healthy" || kind === "easy" || kind === "kids" || kind === "favorite") f[kind] = !f[kind];
 }
 
-function badges(r, { long = false } = {}) {
-  const out = r.proteins.map((p) => `<span class="badge-chip">${PROTEIN_INFO[p].icon}${long ? ` ${PROTEIN_INFO[p].label}` : ""}</span>`);
-  if (r.healthy) out.push(`<span class="badge-chip">🥗${long ? " Healthy" : ""}</span>`);
-  if (r.easy) out.push(`<span class="badge-chip">⚡${long ? " Easy" : ""}</span>`);
-  if (r.childFriendly) out.push(`<span class="badge-chip">🧒${long ? " Kids" : ""}</span>`);
-  if (r.course === "dessert") out.push(`<span class="badge-chip">🍰${long ? " Dessert" : ""}</span>`);
-  if (r.course === "kamado") out.push(`<span class="badge-chip">🔥${long ? " Kamado" : ""}</span>`);
-  return out.join("");
+/** Plain-text facts derived from the recipe (protein, healthy, …), for the recipe page. */
+function traits(r) {
+  return [
+    ...r.proteins.map((p) => PROTEIN_LABEL[p]),
+    r.healthy && "Healthy",
+    r.easy && "Easy",
+    r.childFriendly && "Child-friendly",
+    r.course === "dessert" && "Dessert",
+    r.course === "kamado" && "Kamado",
+  ].filter(Boolean);
 }
 
 async function openMealPicker(date) {
@@ -565,21 +575,22 @@ async function openMealPicker(date) {
   if (gen !== state.sheetGen) return; // dismissed while loading
   // The picker starts from "mains" but keeps the user's other filters (protein, time, …).
   const f = { ...recipeFilter, q: "", course: "main", tags: [], favorite: false };
-  const LIMIT = 80;
+  const PAGE = 40;
+  let limit = PAGE;
   const renderOptions = () => {
     const list = sortRecipes(recipes.filter((r) => matchesFilter(r, f)), f.sort === "az" ? "forgotten" : f.sort);
     if (!list.length) return `<p class="muted center">No recipes match.</p>`;
     return (
-      list
-        .slice(0, LIMIT)
+      `<div class="option-list">${list
+        .slice(0, limit)
         .map(
           (r) => `<button class="option" data-action="pick" data-id="${r.id}">
         ${thumb(r.image)}
-        <span class="text"><strong>${esc(r.title)}</strong>
-          <small>${[r.totalMinutes ? `${r.totalMinutes} min` : "", historyLabel(r.planned) || "never cooked", r.favorite ? "★" : ""].filter(Boolean).join(" · ")}</small>
-        </span><span class="badges">${badges(r)}</span></button>`,
+        <span class="text"><strong>${r.favorite ? `<span class="fav" title="Favorite">${ICONS.star}</span>` : ""}${esc(r.title)}</strong>
+          ${metaRow([r.totalMinutes ? `${r.totalMinutes} min` : "", esc(historyLabel(r.planned))], "meta small")}
+        </span></button>`,
         )
-        .join("") + (list.length > LIMIT ? `<p class="muted center small">${list.length - LIMIT} more – narrow it down with search or filters</p>` : "")
+        .join("")}</div>` + (list.length > limit ? `<button class="btn secondary block more" data-action="more">Show more</button>` : "")
     );
   };
   const refresh = () => {
@@ -591,11 +602,10 @@ async function openMealPicker(date) {
     <input class="input" id="picker-search" type="search" placeholder="Search recipes or ingredients" autocomplete="off">
     <div class="chips" id="picker-chips" style="margin-top:8px">${quickChips(f)}</div>
     <div class="sheet-body">
-      <div class="option-list" id="picker-list">${renderOptions()}</div>
-      <h2 class="section">Or add a note</h2>
-      <form class="add-item" id="note-form">
-        <input class="input" name="note" placeholder="Leftovers, eating out, …" autocomplete="off">
-        <button class="btn" type="submit">Add</button>
+      <div id="picker-list">${renderOptions()}</div>
+      <form class="add-item note-form" id="note-form">
+        <input class="input" name="note" placeholder="Note: leftovers, eating out, …" aria-label="Note" autocomplete="off">
+        <button class="btn secondary" type="submit">Add note</button>
       </form>
       ${recipes.length ? "" : `<a class="btn secondary block" href="#/import">${ICONS.plus} Import your first recipe</a>`}
     </div>`,
@@ -607,12 +617,18 @@ async function openMealPicker(date) {
       },
       quick: (el) => {
         toggleQuick(f, el.dataset.key);
+        limit = PAGE;
         refresh();
+      },
+      more: () => {
+        limit += PAGE;
+        $("#picker-list").innerHTML = renderOptions();
       },
     },
   );
   $("#picker-search").addEventListener("input", (e) => {
     f.q = e.target.value;
+    limit = PAGE;
     $("#picker-list").innerHTML = renderOptions();
   });
   $("#note-form").addEventListener("submit", async (e) => {
@@ -639,14 +655,13 @@ async function viewRecipes({ isCurrent }) {
   let shownCount = PAGE;
 
   view.innerHTML = recipes.length
-    ? `<div class="search"><input class="input" id="recipe-search" type="search" placeholder="Search ${recipes.length} recipes or ingredients" value="${esc(recipeFilter.q)}" autocomplete="off"></div>
+    ? `<div class="search"><input class="input" id="recipe-search" type="search" placeholder="Search recipes or ingredients" aria-label="Search recipes or ingredients" value="${esc(recipeFilter.q)}" autocomplete="off"></div>
        <div class="chips" id="quick-chips"></div>
        <div class="result-line"><span id="result-count" class="muted small"></span><button class="btn ghost small" data-action="reset" id="reset-btn">Clear filters</button></div>
        <div class="recipe-list" id="recipe-list"></div>`
-    : `<div class="empty">${ICONS.dish}<h3>No recipes yet</h3>
-         <p>Import a HelloFresh recipe, snap a cookbook page or type one in.</p>
-         <a class="btn" href="#/import">${ICONS.plus} Add a recipe</a></div>`;
-  view.insertAdjacentHTML("beforeend", `<button class="fab" data-action="new" aria-label="Add recipe">${ICONS.plus}</button>`);
+    : `<div class="empty"><h3>No recipes yet</h3>
+         <button class="btn" data-action="new">${ICONS.plus} Add recipe</button></div>`;
+  if (recipes.length) view.insertAdjacentHTML("beforeend", `<button class="fab" data-action="new" aria-label="Add recipe" title="Add recipe">${ICONS.plus}</button>`);
   if (!recipes.length) {
     state.actions.new = () => openImportChooser();
     return;
@@ -655,8 +670,10 @@ async function viewRecipes({ isCurrent }) {
   const renderList = () => {
     const shown = sortRecipes(recipes.filter((r) => matchesFilter(r, recipeFilter)), recipeFilter.sort);
     $("#quick-chips").innerHTML = quickChips(recipeFilter, { withFilterButton: true });
+    // The count only matters while narrowing the list down; it sits next to the way back.
+    const filtering = Boolean(activeCount(recipeFilter) || recipeFilter.q);
     $("#result-count").textContent = `${shown.length} recipe${shown.length === 1 ? "" : "s"}`;
-    $("#reset-btn").hidden = !activeCount(recipeFilter) && !recipeFilter.q;
+    $(".result-line").hidden = !filtering;
     $("#recipe-list").innerHTML = shown.length
       ? shown
           .slice(0, shownCount)
@@ -664,14 +681,13 @@ async function viewRecipes({ isCurrent }) {
             (r) => `<a class="card recipe-item" href="#/recipe/${r.id}">
           ${thumb(r.image)}
           <div class="info">
-            <div class="title">${r.favorite ? `<span class="fav">${ICONS.star}</span> ` : ""}${esc(r.title)}</div>
-            <div class="meta">${[r.totalMinutes ? `${r.totalMinutes} min` : "", `${r.servings} servings`, historyLabel(r.planned)].filter(Boolean).join(" · ")}</div>
-            <div class="badges">${badges(r)}</div>
+            <div class="title">${r.favorite ? `<span class="fav" title="Favorite">${ICONS.star}</span>` : ""}${esc(r.title)}</div>
+            ${metaRow([r.totalMinutes ? `${r.totalMinutes} min` : "", esc(historyLabel(r.planned))])}
           </div></a>`,
           )
           .join("") +
         (shown.length > shownCount ? `<button class="btn secondary block" data-action="more">Show more (${shown.length - shownCount})</button>` : "")
-      : `<p class="muted center">Nothing found. ${activeCount(recipeFilter) ? "Try clearing some filters." : ""}</p>`;
+      : `<p class="muted center">No recipes match.</p>`;
     saveFilter();
   };
   renderList();
@@ -710,19 +726,19 @@ function openFilterSheet(recipes, onChange) {
   const chefs = CHEF_TAGS.filter((t) => tagCounts.has(t));
   const otherTags = [...tagCounts.entries()].filter(([t]) => !CHEF_TAGS.includes(t)).sort((a, b) => b[1] - a[1]).slice(0, 16).map(([t]) => t);
   const f = recipeFilter;
-  const chip = (key, label, on) => `<button class="chip ${on ? "active" : ""}" data-action="quick" data-key="${esc(key)}">${label}</button>`;
+  const chip = (key, label, on, tip = "") => `<button class="chip ${on ? "active" : ""}" data-action="quick" data-key="${esc(key)}"${tip ? ` title="${tip}"` : ""}>${label}</button>`;
   const body = () => {
     const count = recipes.filter((r) => matchesFilter(r, f)).length;
     return `<h3>Filters</h3>
     <div class="sheet-body filter-sheet">
       <h2 class="section">Course</h2>
-      <div class="chip-wrap">${chip("course:main", "Mains", f.course === "main")}${chip("course:dessert", "🍰 Desserts", f.course === "dessert")}${chip("course:kamado", "🔥 Kamado", f.course === "kamado")}</div>
+      <div class="chip-wrap">${chip("course:main", "Mains", f.course === "main")}${chip("course:dessert", "Desserts", f.course === "dessert")}${chip("course:kamado", "Kamado", f.course === "kamado")}</div>
       <h2 class="section">Protein</h2>
-      <div class="chip-wrap">${PROTEINS.map(([k, icon, label]) => chip(`protein:${k}`, `${icon} ${label}`, f.proteins.includes(k))).join("")}</div>
+      <div class="chip-wrap">${PROTEINS.map(([k, label]) => chip(`protein:${k}`, label, f.proteins.includes(k))).join("")}</div>
       <h2 class="section">Ready in</h2>
       <div class="chip-wrap">${TIMES.map((t) => chip(`time:${t}`, `≤ ${t} min`, f.maxTime === t)).join("")}</div>
       <h2 class="section">Type</h2>
-      <div class="chip-wrap">${chip("healthy", "🥗 Healthy", f.healthy)}${chip("easy", "⚡ Easy (few ingredients)", f.easy)}${chip("kids", "🧒 Child-friendly", f.kids)}${chip("favorite", "★ Favorites", f.favorite)}</div>
+      <div class="chip-wrap">${chip("healthy", "Healthy", f.healthy)}${chip("easy", "Easy", f.easy, EASY_TIP)}${chip("kids", "Child-friendly", f.kids)}${chip("favorite", "Favorites", f.favorite)}</div>
       ${chefs.length ? `<h2 class="section">Chef</h2><div class="chip-wrap">${chefs.map((t) => chip(`tag:${t}`, esc(t), f.tags.includes(t))).join("")}</div>` : ""}
       ${otherTags.length ? `<h2 class="section">Tags</h2><div class="chip-wrap">${otherTags.map((t) => chip(`tag:${t}`, esc(t), f.tags.includes(t))).join("")}</div>` : ""}
       <h2 class="section">Sort</h2>
@@ -731,7 +747,7 @@ function openFilterSheet(recipes, onChange) {
         .join("")}</div>
     </div>
     <div class="row" style="margin-top:12px">
-      <button class="btn secondary" data-action="clear">Clear</button>
+      <button class="btn secondary" data-action="clear">Clear filters</button>
       <button class="btn" style="flex:1" data-action="close-sheet">Show ${count} recipe${count === 1 ? "" : "s"}</button>
     </div>`;
   };
@@ -759,12 +775,12 @@ function openFilterSheet(recipes, onChange) {
 
 function openImportChooser() {
   openSheet(
-    `<h3>Add a recipe</h3>
+    `<h3>Add recipe</h3>
     <div class="sheet-body"><div class="option-list">
-      <a class="option" href="#/import?tab=photos"><span class="ico">${ICONS.camera}</span><span class="text"><strong>Cookbook photos</strong><small>Snap one or more pages${state.status.ai ? "" : " · needs AI key"}</small></span></a>
-      <a class="option" href="#/import?tab=link"><span class="ico">${ICONS.link}</span><span class="text"><strong>Web link</strong><small>HelloFresh or any recipe website</small></span></a>
-      <a class="option" href="#/import?tab=text"><span class="ico">${ICONS.text}</span><span class="text"><strong>Paste text</strong><small>From a message, note or e-mail${state.status.ai ? "" : " · needs AI key"}</small></span></a>
-      <a class="option" href="#/edit/new"><span class="ico">${ICONS.pen}</span><span class="text"><strong>Write it yourself</strong><small>Start from an empty recipe</small></span></a>
+      <a class="option" href="#/import?tab=link" title="HelloFresh or any recipe website"><span class="ico">${ICONS.link}</span><span class="text"><strong>Link</strong></span></a>
+      ${state.status.ai ? `<a class="option" href="#/import?tab=photos" title="Snap one or more cookbook pages"><span class="ico">${ICONS.camera}</span><span class="text"><strong>Photos</strong></span></a>` : ""}
+      ${state.status.ai ? `<a class="option" href="#/import?tab=text" title="From a message, note or e-mail"><span class="ico">${ICONS.text}</span><span class="text"><strong>Text</strong></span></a>` : ""}
+      <a class="option" href="#/edit/new" title="Start from an empty recipe"><span class="ico">${ICONS.pen}</span><span class="text"><strong>Write it yourself</strong></span></a>
     </div></div>`,
   );
 }
@@ -794,9 +810,10 @@ async function viewRecipe({ params, query, isCurrent }) {
 
   setChrome({
     title: recipe.title,
+    titleOnScroll: true,
     back: "#/recipes",
-    actions: `<button class="icon-btn ${recipe.favorite ? "on" : ""}" data-action="favorite" aria-label="Favorite">${ICONS.star}</button>
-              <button class="icon-btn" data-action="menu" aria-label="More">${ICONS.more}</button>`,
+    actions: `<button class="icon-btn ${recipe.favorite ? "on" : ""}" data-action="favorite" aria-label="Favorite" title="Favorite">${ICONS.star}</button>
+              <button class="icon-btn" data-action="menu" aria-label="More" title="More">${ICONS.more}</button>`,
   });
 
   const ingredientRows = (list, factor) =>
@@ -816,7 +833,7 @@ async function viewRecipe({ params, query, isCurrent }) {
     $("#ingredients").innerHTML = `
       ${main.length ? `<ul class="card ingredients">${ingredientRows(main, factor)}</ul>` : ""}
       ${pantry.length ? `<h2 class="section">From the pantry</h2><ul class="card ingredients">${ingredientRows(pantry, factor)}</ul>` : ""}
-      ${recipe.ingredients.length ? "" : `<p class="muted">No ingredients yet.</p>`}`;
+      ${recipe.ingredients.length ? "" : `<p class="muted">No ingredients yet. <a href="#/edit/${recipe.id}">Edit recipe</a></p>`}`;
     $("#servings-stepper output").textContent = `${servings}`;
   };
 
@@ -829,41 +846,52 @@ async function viewRecipe({ params, query, isCurrent }) {
     }
   }
 
+  const cookToggle = `<label class="cook-toggle" title="Keeps the screen on while cooking">
+      <span class="small">Cook mode</span>
+      <span class="switch"><input type="checkbox" id="cook-mode" ${wakeLock ? "checked" : ""}><span></span></span>
+    </label>`;
+  const nutrition = recipe.nutrition
+    ? `<div class="nutrition" title="Per serving, ${esc(NUTRITION_SOURCES[recipe.nutrition.source] || "")}">${nutritionSpans(recipe.nutrition)}<span class="muted">per serving</span></div>`
+    : state.status.ai
+      ? `<div class="nutrition"><button class="btn small secondary" data-action="estimate-nutrition">Estimate nutrition</button></div>`
+      : "";
+
   view.innerHTML = `
     ${recipe.image ? `<img class="hero" src="${esc(recipe.image)}" alt="">` : ""}
     <h1 class="recipe-title">${esc(recipe.title)}</h1>
-    <div class="recipe-meta">
-      ${recipe.totalMinutes ? `<span>${ICONS.clock}${recipe.totalMinutes} min</span>` : ""}
-      ${source ? `<span>${ICONS.link}${source}</span>` : ""}
-      ${historyLabel(recipe.planned) ? `<span>${ICONS.calendar}${recipe.planned.count ? `${recipe.planned.count}× · ` : ""}${historyLabel(recipe.planned)}</span>` : ""}
-    </div>
-    <div class="badges long">${badges(recipe, { long: true })}</div>
-    ${
-      recipe.nutrition
-        ? `<p class="nutrition"><strong>${esc(nutritionText(recipe.nutrition))}</strong> <span class="muted">per serving · ${esc(NUTRITION_SOURCES[recipe.nutrition.source] || "")}</span></p>`
-        : state.status.ai
-          ? `<p class="nutrition muted">No nutrition yet <button class="btn small secondary" data-action="estimate-nutrition">Estimate</button></p>`
-          : ""
-    }
-    ${recipe.tags.length ? `<div class="chips" style="margin-top:10px">${recipe.tags.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : ""}
+    ${metaRow(
+      [
+        recipe.totalMinutes ? `${ICONS.clock}${recipe.totalMinutes} min` : "",
+        source ? `${ICONS.link}${source}` : "",
+        historyLabel(recipe.planned) ? `${ICONS.calendar}${esc(historyLabel(recipe.planned))}` : "",
+        ...traits(recipe),
+      ],
+      "recipe-meta",
+    )}
+    ${nutrition}
     ${recipe.description ? `<p class="description">${esc(recipe.description)}</p>` : ""}
 
     <div class="recipe-actions">
       <button class="btn" data-action="plan">${ICONS.calendar} Add to plan</button>
-      <span id="servings-stepper">${stepper(servings, "servings")}</span>
+      <span id="servings-stepper" title="Servings">${stepper(servings, "servings")}</span>
     </div>
 
-    <h2 class="section">Ingredients · for <span id="servings-label">${servings}</span></h2>
+    <h2 class="section">Ingredients</h2>
     <div id="ingredients"></div>
 
-    ${recipe.steps.length ? `<h2 class="section">Method</h2><ol class="steps">${recipe.steps.map((s, i) => `<li class="card" data-action="toggle-step" data-i="${i}">${esc(s)}</li>`).join("")}</ol>` : ""}
+    ${recipe.steps.length ? `<div class="section-head"><h2 class="section">Method</h2>${cookToggle}</div><ol class="steps card">${recipe.steps.map((s, i) => `<li data-action="toggle-step" data-i="${i}">${esc(s)}</li>`).join("")}</ol>` : ""}
     ${recipe.notes ? `<h2 class="section">Notes</h2><div class="card" style="padding:14px;white-space:pre-line">${esc(recipe.notes)}</div>` : ""}
-
-    <label class="card cook-toggle">
-      <span><strong>Cook mode</strong><br><span class="muted small">Keep the screen on while cooking</span></span>
-      <span class="switch"><input type="checkbox" id="cook-mode" ${wakeLock ? "checked" : ""}><span></span></span>
-    </label>
+    ${recipe.steps.length ? "" : `<div class="section-head">${cookToggle}</div>`}
   `;
+  // The title sits in the page; the top bar repeats it only once the page title has scrolled away.
+  const titleObserver = new IntersectionObserver(([e]) => $(".topbar").classList.toggle("show-title", !e.isIntersecting), {
+    rootMargin: "-60px 0px 0px 0px",
+  });
+  titleObserver.observe($(".recipe-title"));
+  state.cleanup.push(() => {
+    titleObserver.disconnect();
+    $(".topbar").classList.remove("show-title");
+  });
   renderIngredients();
 
   const cook = $("#cook-mode");
@@ -877,7 +905,6 @@ async function viewRecipe({ params, query, isCurrent }) {
 
   state.actions.servings = (el) => {
     servings = Math.max(1, servings + Number(el.dataset.delta));
-    $("#servings-label").textContent = servings;
     renderIngredients();
   };
   state.actions["toggle-ing"] = (el) => {
@@ -906,7 +933,7 @@ async function viewRecipe({ params, query, isCurrent }) {
       await render({ keepScroll: true });
     } catch (err) {
       el.disabled = false;
-      el.textContent = "Estimate";
+      el.textContent = "Estimate nutrition";
       throw err;
     }
   };
@@ -915,7 +942,6 @@ async function viewRecipe({ params, query, isCurrent }) {
       `<h3>${esc(recipe.title)}</h3>
       <div class="sheet-body"><div class="option-list">
         <a class="option" href="#/edit/${recipe.id}"><span class="ico">${ICONS.edit}</span><span class="text"><strong>Edit recipe</strong></span></a>
-        ${recipe.sourceUrl ? `<a class="option" href="${esc(recipe.sourceUrl)}" target="_blank" rel="noopener"><span class="ico">${ICONS.external}</span><span class="text"><strong>Open original</strong></span></a>` : ""}
         <button class="option" data-action="delete"><span class="ico">${ICONS.trash}</span><span class="text"><strong>Delete recipe</strong><small>Also removes it from the plan</small></span></button>
       </div></div>`,
       {
@@ -930,7 +956,7 @@ async function viewRecipe({ params, query, isCurrent }) {
           }
           el.dataset.confirm = "1";
           el.querySelector("strong").textContent = "Tap again to delete";
-          el.style.boxShadow = "0 0 0 2px var(--danger)";
+          el.classList.add("confirm");
         },
       },
     );
@@ -948,9 +974,8 @@ async function openPlanPicker(recipe, getServings) {
     const planned = data.entries.filter((e) => e.date === date);
     const label = i === 0 ? "Today" : i === 1 ? "Tomorrow" : fmt(date, { weekday: "long" });
     options.push(`<button class="option" data-action="plan-day" data-date="${date}">
-      <span class="ico">${ICONS.calendar}</span>
       <span class="text"><strong>${label} <span class="muted small">${fmt(date, { day: "numeric", month: "short" })}</span></strong>
-      <small>${planned.length ? esc(planned.map((e) => e.recipe?.title || e.note).join(", ")) : "Nothing planned"}</small></span>
+      ${planned.length ? `<small>${esc(planned.map((e) => e.recipe?.title || e.note).join(", "))}</small>` : ""}</span>
     </button>`);
   }
   openSheet(
@@ -970,47 +995,43 @@ async function openPlanPicker(recipe, getServings) {
 async function viewImport({ query, isCurrent }) {
   if (query.tab) state.importTab = query.tab;
   if (query.url) state.importTab = "link";
+  // Photos and text are read by AI; without it only the link import applies.
+  const tabList = state.status.ai ? [["link", "Link"], ["photos", "Photos"], ["text", "Text"]] : [["link", "Link"]];
+  if (!tabList.some(([k]) => k === state.importTab)) state.importTab = "link";
   setChrome({ title: "Add recipe", back: "#/recipes", tab: "recipes" });
 
-  const aiNote = state.status.ai
-    ? ""
-    : `<p class="hint">AI reading is not configured on the server (ANTHROPIC_API_KEY), so this option is unavailable.</p>`;
-
-  const tabs = `<div class="segmented">
-    ${[["link", "Link"], ["photos", "Photos"], ["text", "Text"]]
-      .map(([k, l]) => `<button data-action="tab" data-tab="${k}" class="${state.importTab === k ? "active" : ""}">${l}</button>`)
-      .join("")}
-  </div>`;
+  const tabs =
+    tabList.length > 1
+      ? `<div class="segmented">
+    ${tabList.map(([k, l]) => `<button data-action="tab" data-tab="${k}" class="${state.importTab === k ? "active" : ""}">${l}</button>`).join("")}
+  </div>`
+      : "";
 
   const panels = {
     link: `<form id="import-form">
-      <label class="field"><span>Recipe URL</span>
+      <label class="field" title="HelloFresh and most recipe websites. On the phone you can also use Share → Food from the HelloFresh app or the browser."><span>Recipe link</span>
         <input class="input" name="url" type="url" inputmode="url" placeholder="https://www.hellofresh.be/recipes/…" value="${esc(query.url || state.lastImportUrl || "")}" autocomplete="off">
       </label>
       <div class="row">
         ${navigator.clipboard?.readText ? `<button class="btn secondary" type="button" data-action="paste">Paste</button>` : ""}
-        <button class="btn" type="submit" style="flex:1">Import</button>
+        <button class="btn" type="submit" style="flex:1">Import recipe</button>
       </div>
-      <p class="hint">Works with HelloFresh and most recipe websites. Tip: install this app on your home screen, then use <em>Share → Food</em> from the HelloFresh app or your browser.</p>
     </form>`,
-    photos: `<div class="capture-buttons">
+    photos: `<div class="capture-buttons" title="Add every page of the recipe: ingredients and method may be on different pages">
         <label class="big-option">${ICONS.camera}Take photo<input type="file" accept="image/*" capture="environment" id="photo-camera"></label>
         <label class="big-option">${ICONS.images}Choose photos<input type="file" accept="image/*" multiple id="photo-library"></label>
       </div>
       <div class="photo-grid" id="photo-grid"></div>
-      <label class="card cook-toggle" id="use-photo-row" hidden>
-        <span><strong>Use first photo as picture</strong><br><span class="muted small">Handy when the page shows the dish</span></span>
+      <label class="cook-toggle" id="use-photo-row" title="Handy when the page shows the dish" hidden>
+        <span>Use first photo as picture</span>
         <span class="switch"><input type="checkbox" id="use-photo" checked><span></span></span>
       </label>
-      <button class="btn block" data-action="read-photos" id="read-photos" style="margin-top:16px" ${state.photos.length && state.status.ai ? "" : "disabled"}>Read recipe</button>
-      <p class="hint">Add every page of the recipe – ingredients and method may be on different pages.</p>
-      ${aiNote}`,
+      <button class="btn block" data-action="read-photos" id="read-photos" style="margin-top:16px" ${state.photos.length && state.status.ai ? "" : "disabled"}>Read recipe</button>`,
     text: `<form id="text-form">
       <label class="field"><span>Recipe text</span>
         <textarea class="input" name="text" rows="12" placeholder="Paste the full recipe: ingredients and method"></textarea>
       </label>
       <button class="btn block" type="submit" ${state.status.ai ? "" : "disabled"}>Read recipe</button>
-      ${aiNote}
     </form>`,
   };
 
@@ -1034,14 +1055,15 @@ async function viewImport({ query, isCurrent }) {
     if (!isCurrent()) return;
     toast(err.message, true);
     // Drop ?url= so a shared link that fails is not imported again (and again) on re-render.
-    if (location.hash === "#/import") render();
-    else go("#/import", { replace: true });
+    const hash = `#/import?tab=${state.importTab}`;
+    if (location.hash === hash) render();
+    else go(hash, { replace: true });
   };
 
+  // The tab lives in the URL, so a refresh or a shared link keeps it.
   state.actions.tab = (el) => {
     state.importTab = el.dataset.tab;
-    if (location.hash === "#/import") render();
-    else go("#/import", { replace: true });
+    go(`#/import?tab=${el.dataset.tab}`, { replace: true });
   };
 
   const runUrlImport = async (url) => {
@@ -1132,6 +1154,9 @@ async function viewImport({ query, isCurrent }) {
 
 // ---------- editor ----------
 
+const nutritionTip = (n) =>
+  n ? `Source: ${NUTRITION_SOURCES[n.source] || n.source}. Changing a number marks it as entered by hand.` : "Optional. Leave empty if unknown.";
+
 async function viewEditor({ params, isCurrent }) {
   const isNew = params[0] === "new";
   let recipe;
@@ -1163,7 +1188,6 @@ async function viewEditor({ params, isCurrent }) {
   };
 
   view.innerHTML = `
-    ${isNew && state.draft ? `<p class="hint" style="margin:0 0 12px">Imported – check the details and save. Ingredient lines below “Pantry:” are kept off the shopping list.</p>` : ""}
     <form id="editor">
       <div id="image-slot">${imageBlock()}</div>
       <label class="field"><span>Title</span><input class="input" name="title" required value="${esc(recipe.title)}"></label>
@@ -1171,31 +1195,29 @@ async function viewEditor({ params, isCurrent }) {
         <label class="field"><span>Servings</span><input class="input" name="servings" type="number" inputmode="numeric" min="1" max="50" value="${esc(recipe.servings)}"></label>
         <label class="field"><span>Time (min)</span><input class="input" name="totalMinutes" type="number" inputmode="numeric" min="0" value="${esc(recipe.totalMinutes ?? "")}"></label>
       </div>
-      <label class="field"><span>Ingredients</span>
+      <label class="field" title="One per line, e.g. “200 g kipfilet”. Lines below “Pantry:” are basics you usually have; they stay off the shopping list."><span>Ingredients</span>
         <textarea class="input" name="ingredientsText" rows="10" placeholder="200 g kipfilet&#10;1 rode ui&#10;&#10;Pantry:&#10;2 el olijfolie">${esc(recipe.ingredientsText)}</textarea>
-        <p class="hint">One per line, e.g. “200 g kipfilet”. Lines below “Pantry:” are basics you usually have.</p>
       </label>
       <label class="field"><span>Method</span>
         <textarea class="input" name="stepsText" rows="10" placeholder="Leave an empty line between steps">${esc(recipe.stepsText)}</textarea>
       </label>
-      <label class="field"><span>Short description</span><textarea class="input" name="description" rows="2">${esc(recipe.description)}</textarea></label>
+      <label class="field"><span>Description</span><textarea class="input" name="description" rows="2">${esc(recipe.description)}</textarea></label>
       <label class="field"><span>Tags</span><input class="input" name="tags" value="${esc(recipe.tags.join(", "))}" placeholder="pasta, vegetarian, quick"></label>
       <label class="field"><span>Notes</span><textarea class="input" name="notes" rows="3" placeholder="Your tweaks, wine pairing, …">${esc(recipe.notes)}</textarea></label>
       <div class="field">
-        <span>Nutrition per serving</span>
+        <div class="field-head"><span id="nutrition-label" title="${esc(nutritionTip(recipe.nutrition))}">Nutrition per serving</span>${
+          !isNew && !recipe.nutrition && state.status.ai ? `<button type="button" class="btn small secondary" data-action="estimate-nutrition">Estimate nutrition</button>` : ""
+        }</div>
         <div class="nutrition-row">
-          <label><input class="input" name="kcal" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.kcal ?? "")}"><small>kcal</small></label>
-          <label><input class="input" name="protein" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.protein ?? "")}"><small>protein g</small></label>
-          <label><input class="input" name="carbs" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.carbs ?? "")}"><small>carbs g</small></label>
-          <label><input class="input" name="fat" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.fat ?? "")}"><small>fat g</small></label>
+          <label><small>kcal</small><input class="input" name="kcal" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.kcal ?? "")}"></label>
+          <label><small>Protein (g)</small><input class="input" name="protein" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.protein ?? "")}"></label>
+          <label><small>Carbs (g)</small><input class="input" name="carbs" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.carbs ?? "")}"></label>
+          <label><small>Fat (g)</small><input class="input" name="fat" type="number" inputmode="decimal" min="0" step="any" value="${esc(recipe.nutrition?.fat ?? "")}"></label>
         </div>
-        <p class="hint" id="nutrition-hint">${
-          recipe.nutrition ? `Source: ${esc(NUTRITION_SOURCES[recipe.nutrition.source] || "")}. Changing a number marks it as entered by hand.` : "Optional. Leave empty if unknown."
-        }${!isNew && !recipe.nutrition && state.status.ai ? ` <button type="button" class="btn small secondary" data-action="estimate-nutrition">Estimate</button>` : ""}</p>
       </div>
       <label class="field"><span>Source link</span><input class="input" name="sourceUrl" type="url" inputmode="url" value="${esc(recipe.sourceUrl ?? "")}"></label>
       <div class="save-bar">
-        <button class="btn" type="submit">${ICONS.check} Save recipe</button>
+        <button class="btn" type="submit">Save recipe</button>
       </div>
     </form>`;
 
@@ -1236,11 +1258,12 @@ async function viewEditor({ params, isCurrent }) {
     try {
       nutrition = (await api("POST", `/api/recipes/${recipe.id}/nutrition/estimate`)).nutrition;
       for (const k of NUTRIENTS) form[k].value = nutrition[k];
-      $("#nutrition-hint").textContent = `Source: ${NUTRITION_SOURCES[nutrition.source]}. Changing a number marks it as entered by hand.`;
+      $("#nutrition-label").title = nutritionTip(nutrition);
+      el.remove();
       state.recipes = null;
     } catch (err) {
       el.disabled = false;
-      el.textContent = "Estimate";
+      el.textContent = "Estimate nutrition";
       throw err;
     }
   };
@@ -1306,19 +1329,20 @@ async function viewShopping({ query, isCurrent }) {
   };
   const fromText = (i) => esc(i.recipes.filter((r) => ![...sourceLabels.values()].includes(r)).join(", "));
   const chips = (i) => (i.sources || []).map(sourceChip).join("");
-  const itemRow = (i) => `<div class="item ${i.checked ? "checked" : ""}" data-key="${esc(i.key)}">
-      <button class="check" data-action="check" aria-label="Got it">${ICONS.check}</button>
-      <div class="body" data-action="check">
+  // The whole row ticks the line off; the box on the left is the cue.
+  const itemRow = (i) => `<div class="item ${i.checked ? "checked" : ""}" data-key="${esc(i.key)}" data-action="check">
+      <span class="check" role="checkbox" aria-checked="${i.checked}" aria-label="Got it">${ICONS.check}</span>
+      <div class="body">
         <div class="name">${esc(i.name)}${chips(i)}</div>
-        <div class="from">${i.needed ? "pantry · " : ""}${fromText(i)}</div>
+        ${fromText(i) ? `<div class="from">${fromText(i)}</div>` : ""}
       </div>
       <span class="amount">${esc(i.amountText)}</span>
-      ${i.needed && !i.checked ? `<button class="icon-btn remove" data-action="unneed" aria-label="Don't need">${ICONS.close}</button>` : ""}
+      ${i.needed && !i.checked ? `<button class="icon-btn remove" data-action="unneed" aria-label="Don't need" title="Back to the pantry">${ICONS.close}</button>` : ""}
     </div>`;
-  const extraRow = (x) => `<div class="item ${x.checked ? "checked" : ""}" data-extra="${x.id}">
-      <button class="check" data-action="check-extra" aria-label="Got it">${ICONS.check}</button>
-      <div class="body" data-action="check-extra"><div class="name">${esc(x.text)}</div></div>
-      <button class="icon-btn remove" data-action="delete-extra" aria-label="Delete">${ICONS.close}</button>
+  const extraRow = (x) => `<div class="item ${x.checked ? "checked" : ""}" data-extra="${x.id}" data-action="check-extra">
+      <span class="check" role="checkbox" aria-checked="${x.checked}" aria-label="Got it">${ICONS.check}</span>
+      <div class="body"><div class="name">${esc(x.text)}</div></div>
+      <button class="icon-btn remove" data-action="delete-extra" aria-label="Delete" title="Delete">${ICONS.close}</button>
     </div>`;
 
   const todo = [...data.items.filter((i) => !i.checked).map(itemRow), ...data.extras.filter((x) => !x.checked).map(extraRow)];
@@ -1328,49 +1352,53 @@ async function viewShopping({ query, isCurrent }) {
   view.innerHTML = `
     ${weekNav(data.week)}
     <form class="add-item" id="extra-form">
-      <input class="input" name="text" placeholder="Add something else…" autocomplete="off" enterkeyhint="done">
-      <button class="btn" type="submit" aria-label="Add">${ICONS.plus}</button>
+      <input class="input" name="text" placeholder="Add something else…" aria-label="Add something else" autocomplete="off" enterkeyhint="done">
+      <button class="btn secondary" type="submit" aria-label="Add" title="Add">${ICONS.plus}</button>
     </form>
     ${
       nothingPlanned
-        ? `<div class="empty">${ICONS.cart}<h3>Nothing planned</h3><p>Plan some meals for this week and the ingredients show up here.</p>
-           <a class="btn secondary" href="#/plan?week=${data.week}">Go to the plan</a></div>`
+        ? `<div class="empty"><h3>Nothing planned this week</h3>
+           <a class="btn" href="#/plan?week=${data.week}">Plan meals</a></div>`
         : `
-      <h2 class="section">To buy · ${todo.length}${(data.sources || [])
-        .map((s) => ` <span class="src-count">+ ${s.count} from ${esc(s.label)}</span>`)
-        .join("")}</h2>
-      ${data.boxMeals ? `<p class="muted small">📦 ${data.boxMeals} HelloFresh ${data.boxMeals === 1 ? "meal comes" : "meals come"} with the box; only what the box leaves out is listed.</p>` : ""}
-      ${todo.length ? `<div class="card list">${todo.join("")}</div>` : `<p class="muted center">All done 🎉</p>`}
+      <div class="section-head"><h2 class="section">To buy</h2>${(data.sources || [])
+        .map((s) => `<span class="src-count">+ ${s.count} from ${esc(s.label)}</span>`)
+        .join("")}</div>
+      ${data.boxMeals ? `<p class="muted small box-note" title="Only what the box leaves out is listed">${data.boxMeals} HelloFresh ${data.boxMeals === 1 ? "meal comes" : "meals come"} with the box</p>` : ""}
+      ${todo.length ? `<div class="card list">${todo.join("")}</div>` : `<p class="muted center">All done</p>`}
       ${
         data.pantry.length
-          ? `<details class="collapsible"><summary><h2 class="section">Check your pantry · ${data.pantry.length}</h2></summary>
+          ? `<details class="collapsible"><summary><h2 class="section">Check your pantry <span class="count">${data.pantry.length}</span></h2></summary>
              <div class="card list">${data.pantry
                .map(
-                 (i) => `<div class="item" data-key="${esc(i.key)}">
-                   <div class="body"><div class="name">${esc(i.name)}${chips(i)}</div><div class="from">${fromText(i)}</div></div>
+                 (i) => `<div class="item" data-key="${esc(i.key)}" data-action="need">
+                   <div class="body"><div class="name">${esc(i.name)}${chips(i)}</div>${fromText(i) ? `<div class="from">${fromText(i)}</div>` : ""}</div>
                    <span class="amount">${esc(i.amountText)}</span>
-                   <button class="btn small secondary need" data-action="need">Need</button>
+                   <span class="btn small secondary need">Need</span>
                  </div>`,
                )
                .join("")}</div></details>`
           : ""
       }
-      ${done.length ? `<details class="collapsible" open><summary><h2 class="section">In the basket · ${done.length}</h2></summary><div class="card list">${done.join("")}</div></details>` : ""}
+      ${done.length ? `<details class="collapsible" open><summary><h2 class="section">In the basket <span class="count">${done.length}</span></h2></summary><div class="card list">${done.join("")}</div></details>` : ""}
       `
     }
-    <div class="bring-bar">
+    ${
+      nothingPlanned
+        ? ""
+        : `<div class="bring-bar">
       ${
         state.status.bring
-          ? `<button class="btn" data-action="bring" ${todo.length ? "" : "disabled"}>${ICONS.cart} ${settings.bringListUuid ? `Send ${todo.length} to Bring!` : "Set up Bring!"}</button>`
+          ? `<button class="btn" data-action="bring" ${todo.length ? "" : "disabled"}>${settings.bringListUuid ? "Send to Bring!" : "Set up Bring!"}</button>`
           : ""
       }
       ${
         state.status.ah
-          ? `<button class="btn ${state.status.bring ? "secondary compact" : ""}" data-action="ah" ${todo.length ? "" : "disabled"}>${ICONS.cart} ${state.status.bring ? "AH" : `Shop ${todo.length} at AH`}</button>`
+          ? `<button class="btn ${state.status.bring ? "secondary" : ""}" data-action="ah" ${todo.length ? "" : "disabled"}>Shop at AH</button>`
           : ""
       }
-      <button class="btn secondary ${state.status.bring || state.status.ah ? "share" : ""}" data-action="share" aria-label="Share list" ${todo.length ? "" : "disabled"}>${ICONS.share}${state.status.bring || state.status.ah ? "" : " Share list"}</button>
-    </div>`;
+      <button class="btn secondary ${state.status.bring || state.status.ah ? "share" : ""}" data-action="share" aria-label="Share list" title="Share list" ${todo.length ? "" : "disabled"}>${ICONS.share}${state.status.bring || state.status.ah ? "" : " Share list"}</button>
+    </div>`
+    }`;
 
   bindWeekNav((w) => go(`#/shopping?week=${w}`, { replace: true }), data.week);
   const refresh = () => render({ keepScroll: true });
@@ -1451,22 +1479,22 @@ const euro = new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR"
 async function viewAh({ query, isCurrent }) {
   const week = weekStart(query.week || todayISO());
   setChrome({ title: "Albert Heijn", back: `#/shopping?week=${week}` });
-  view.innerHTML = `<div class="working"><div class="spinner"></div><p class="muted">Finding products${state.status.hermes ? " with Hermes" : ""}…</p></div>`;
+  view.innerHTML = `<div class="working"><div class="spinner"></div><p class="muted">Finding products…</p></div>`;
   const data = await api("GET", `/api/ah/basket?week=${week}`);
   if (!isCurrent()) return;
   const lines = data.lines;
 
   const productText = (p) =>
-    `${esc(p.title)} <span class="muted">· ${esc(p.unitSize)}${p.price != null ? ` · ${euro.format(p.price)}` : ""}</span>${p.bonus ? ` <span class="badge">${esc(p.bonus)}</span>` : ""}`;
+    `<span class="product-title">${esc(p.title)}</span>${metaRow([esc(p.unitSize), p.price != null ? euro.format(p.price) : "", p.bonus ? `<span class="badge">${esc(p.bonus)}</span>` : ""], "meta")}`;
 
   const row = (l, i) => `<div class="ah-line ${l.quantity ? "" : "skipped"}" data-line="${i}">
       ${thumb(l.product?.image)}
       <div class="body">
-        <div class="name">${esc(l.name)}${l.amountText ? ` <span class="muted small">· ${esc(l.amountText)}</span>` : ""}</div>
+        <div class="name-row"><span class="name">${esc(l.name)}</span><span class="amount">${esc(l.amountText || "")}</span></div>
         <div class="product small">${l.product ? productText(l.product) : `<span class="muted">No product yet</span>`}</div>
         <div class="row">
-          ${l.product ? stepper(l.quantity, "qty", "×") : ""}
-          <button class="btn small secondary" data-action="change">${l.product ? "Change" : "Search"}</button>
+          ${l.product ? `<span title="Products are remembered per ingredient. Set to 0× to skip.">${stepper(l.quantity, "qty", "×")}</span>` : ""}
+          <button class="btn small secondary" data-action="change">${l.product ? "Change product" : "Find product"}</button>
         </div>
       </div>
     </div>`;
@@ -1476,12 +1504,11 @@ async function viewAh({ query, isCurrent }) {
 
   const paint = () => {
     view.innerHTML = lines.length
-      ? `<p class="muted small">Products are remembered per ingredient. Set to 0× to skip.</p>
-         <div class="card list">${lines.map(row).join("")}</div>
+      ? `<div class="card list">${lines.map(row).join("")}</div>
          <div class="bring-bar">
-           <button class="btn" data-action="send" ${count() ? "" : "disabled"}>${ICONS.cart} Add ${count()} to AH list · ${euro.format(total())}</button>
+           <button class="btn" data-action="send" ${count() ? "" : "disabled"}>Add to AH list <span class="btn-aside">${euro.format(total())}</span></button>
          </div>`
-      : `<div class="empty">${ICONS.cart}<h3>Nothing to buy</h3><p>Everything on this week's list is ticked off.</p></div>`;
+      : `<div class="empty"><h3>Nothing to buy</h3><p>Everything on this week's list is ticked off.</p></div>`;
   };
   paint();
 
@@ -1503,7 +1530,10 @@ async function viewAh({ query, isCurrent }) {
             .map(
               (p, i) => `<button class="option ${l.product?.id === p.id ? "selected" : ""}" data-action="choose" data-i="${i}" ${p.orderable ? "" : "disabled"}>
                 ${thumb(p.image)}
-                <span class="text"><strong>${esc(p.title)}</strong><small>${esc(p.unitSize)}${p.price != null ? ` · ${euro.format(p.price)}` : ""}${p.quantity ? ` · ${p.quantity}× needed` : ""}${p.previouslyBought ? " · bought before" : ""}${p.bonus ? ` · ${esc(p.bonus)}` : ""}${p.orderable ? "" : " · not available"}</small></span>
+                <span class="text"><strong>${esc(p.title)}</strong>${metaRow(
+                  [esc(p.unitSize), p.price != null ? euro.format(p.price) : "", p.quantity ? `${p.quantity}× needed` : "", p.previouslyBought ? "bought before" : "", p.bonus ? `<span class="badge">${esc(p.bonus)}</span>` : "", p.orderable ? "" : "not available"],
+                  "meta small",
+                )}</span>
               </button>`,
             )
             .join("")
@@ -1515,9 +1545,9 @@ async function viewAh({ query, isCurrent }) {
       $("#ah-results").innerHTML = options(results);
     };
     openSheet(
-      `<h3>${esc(l.name)}${l.amountText ? ` · ${esc(l.amountText)}` : ""}</h3>
+      `<h3 class="name-row"><span>${esc(l.name)}</span>${l.amountText ? `<span class="muted">${esc(l.amountText)}</span>` : ""}</h3>
        <form class="add-item" id="ah-search">
-         <input class="input" name="q" value="${esc(l.name)}" autocomplete="off" enterkeyhint="search">
+         <input class="input" name="q" value="${esc(l.name)}" aria-label="Search AH products" autocomplete="off" enterkeyhint="search">
          <button class="btn" type="submit" aria-label="Search">${ICONS.search}</button>
        </form>
        <div class="sheet-body"><div class="option-list" id="ah-results"></div></div>`,
@@ -1561,52 +1591,49 @@ async function viewSettings({ isCurrent }) {
   const settings = await api("GET", "/api/settings");
   if (!isCurrent()) return;
 
+  const status = (on, onText, offText, tip) => `<span class="small ${on ? "" : "muted"}" title="${esc(tip)}">${on ? onText : offText}</span>`;
   view.innerHTML = `
     <form id="settings-form">
-      <div class="card settings-group">
-        <label class="field"><span>Default servings when planning</span>
+      <section class="settings-group">
+        <label class="field"><span>Default servings</span>
           <input class="input" name="defaultServings" type="number" inputmode="numeric" min="1" max="50" value="${settings.defaultServings}">
         </label>
-        <label class="field" style="margin-bottom:0"><span>Pantry staples</span>
+        <label class="field" title="One per line. These never land on the shopping list unless you tap “Need”."><span>Pantry staples</span>
           <textarea class="input" name="pantryStaples" rows="5">${esc(settings.pantryStaples.join("\n"))}</textarea>
-          <p class="hint">One per line. These never land on the shopping list unless you tap “Need”.</p>
         </label>
-      </div>
-
-      <div class="card settings-group">
-        <h3 style="margin:0 0 4px">Bring!</h3>
         ${
           state.status.bring
-            ? `<label class="field" style="margin:12px 0 0"><span>Shopping list</span>
+            ? `<label class="field"><span>Bring! list</span>
                  <select class="input" name="bringList" id="bring-list"><option value="">Loading lists…</option></select></label>`
-            : `<p class="muted small" style="margin:0">Not configured. Set <code>BRING_EMAIL</code> and <code>BRING_PASSWORD</code> on the server to send shopping lists to Bring!.</p>`
+            : ""
         }
-      </div>
+        <button class="btn block" type="submit">Save settings</button>
+      </section>
+    </form>
 
-      <div class="card settings-group">
-        <h3 style="margin:0 0 8px">Albert Heijn</h3>
-        <p class="small" style="margin:0"><span class="status-dot ${state.status.ah ? "ok" : ""}"></span>${
-          state.status.ah
-            ? `Connected – “AH” on the shopping list picks a product per ingredient${state.status.hermes ? " (with Hermes)" : ""}; you check it and it goes to your AH list (ah.be).`
-            : "Not connected – set <code>AH_REFRESH_TOKEN</code> on the server to send shopping lists to your Albert Heijn list."
-        }</p>
-      </div>
+    <section class="settings-group">
+      ${state.status.bring ? "" : `<div class="settings-row"><h3>Bring!</h3>${status(false, "", "Not configured", "Set BRING_EMAIL and BRING_PASSWORD on the server to send shopping lists to Bring!")}</div>`}
+      <div class="settings-row"><h3>Albert Heijn</h3>${status(
+        state.status.ah,
+        "Connected",
+        "Not connected",
+        state.status.ah
+          ? `“Shop at AH” on the shopping list picks a product per ingredient${state.status.hermes ? " (with Hermes)" : ""}; you check it and it goes to your AH list (ah.be).`
+          : "Set AH_REFRESH_TOKEN on the server to send shopping lists to your Albert Heijn list.",
+      )}</div>
+      <div class="settings-row"><h3>AI recipe reading</h3>${status(
+        state.status.ai,
+        "Enabled",
+        "Disabled",
+        state.status.ai ? "Cookbook photos and pasted text can be imported." : "Set ANTHROPIC_API_KEY on the server to read cookbook photos.",
+      )}</div>
+      ${state.status.ai ? `<div id="nutrition-backfill" class="small"></div>` : ""}
+    </section>
 
-      <div class="card settings-group" id="hf-card">
-        <h3 style="margin:0 0 8px">HelloFresh</h3>
-        <div id="hf-body"><p class="muted small" style="margin:0">Loading…</p></div>
-      </div>
-
-      <div class="card settings-group">
-        <h3 style="margin:0 0 8px">AI recipe reading</h3>
-        <p class="small" style="margin:0"><span class="status-dot ${state.status.ai ? "ok" : ""}"></span>${
-          state.status.ai ? "Enabled – cookbook photos and pasted text can be imported." : "Disabled – set <code>ANTHROPIC_API_KEY</code> on the server to read cookbook photos."
-        }</p>
-        ${state.status.ai ? `<div id="nutrition-backfill" class="small" style="margin-top:12px"></div>` : ""}
-      </div>
-
-      <button class="btn block" type="submit">Save settings</button>
-    </form>`;
+    <section class="settings-group" id="hf-card">
+      <h3 title="Imports the meals in your HelloFresh box automatically. You log in with a link HelloFresh e-mails you; no password is stored.">HelloFresh</h3>
+      <div id="hf-body"></div>
+    </section>`;
 
   let lists = [];
   if (state.status.bring) {
@@ -1650,15 +1677,16 @@ function renderBackfill(status) {
   const box = $("#nutrition-backfill");
   if (!box) return;
   if (status.running) {
-    box.innerHTML = `<p class="muted" style="margin:0">Estimating nutrition… ${status.done + status.failed} of ${status.total}</p>`;
+    box.innerHTML = `<p class="muted" style="margin:0">Estimating nutrition: ${status.done + status.failed} of ${status.total}</p>`;
     setTimeout(() => api("GET", "/api/nutrition/backfill").then(renderBackfill).catch(() => {}), 3000);
     return;
   }
-  const last = status.total ? ` Last run: ${status.done} estimated${status.failed ? `, ${status.failed} failed` : ""}.` : "";
+  // Only a job that left failures behind is worth mentioning; the count of missing recipes is what you act on.
+  const failed = status.failed ? ` ${status.failed} failed last time.` : "";
   box.innerHTML = status.missing
-    ? `<p style="margin:0 0 8px">${status.missing} recipe${status.missing === 1 ? "" : "s"} without nutrition.${last}</p>
-       <button type="button" class="btn small secondary" data-action="backfill-nutrition">Estimate missing nutrition</button>`
-    : `<p class="muted" style="margin:0">Every recipe has nutrition per serving.${last}</p>`;
+    ? `<div class="settings-row"><span>${status.missing} recipe${status.missing === 1 ? "" : "s"} without nutrition.${failed}</span>
+       <button type="button" class="btn small secondary" data-action="backfill-nutrition">Estimate missing nutrition</button></div>`
+    : "";
   state.actions["backfill-nutrition"] = async () => {
     state.recipes = null;
     renderBackfill(await api("POST", "/api/nutrition/backfill"));
@@ -1671,8 +1699,8 @@ async function renderHelloFresh(step = null) {
   if (!box) return;
   const hf = await api("GET", "/api/hellofresh").catch(() => ({ connected: false }));
   if (hf.connected) {
-    box.innerHTML = `<p class="small" style="margin:0 0 10px"><span class="status-dot ok"></span>Connected as ${esc(hf.email ?? "")}. The meals in your box are imported every 6 hours (tag <code>hellofresh</code>).</p>
-      <div style="display:flex;gap:8px"><button type="button" class="btn" id="hf-sync">Sync now</button><button type="button" class="btn" id="hf-logout">Disconnect</button></div>
+    box.innerHTML = `<p class="small" style="margin:0 0 10px" title="The meals in your box are imported every 6 hours (tag hellofresh).">Connected as ${esc(hf.email ?? "")}</p>
+      <div class="row"><button type="button" class="btn secondary" id="hf-sync">Sync now</button><button type="button" class="btn secondary" id="hf-logout">Disconnect</button></div>
       <div id="hf-result" class="small muted" style="margin-top:8px"></div>`;
     $("#hf-sync").onclick = async () => {
       $("#hf-result").textContent = "Syncing…";
@@ -1692,7 +1720,7 @@ async function renderHelloFresh(step = null) {
   if (step === "link") {
     box.innerHTML = `<p class="small" style="margin:0 0 8px">HelloFresh sent you an e-mail. <b>Don't open the link</b>: long-press the login button in the mail, choose <i>Copy link</i> and paste it here (it only works once).</p>
       <input class="input" id="hf-link" placeholder="https://…hellofresh…" autocomplete="off">
-      <div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn" id="hf-finish">Connect</button><button type="button" class="btn" id="hf-restart">Send a new link</button></div>`;
+      <div class="row" style="margin-top:8px"><button type="button" class="btn secondary" id="hf-finish">Connect</button><button type="button" class="btn secondary" id="hf-restart">Send a new link</button></div>`;
     $("#hf-finish").onclick = async () => {
       try { await api("POST", "/api/hellofresh/finish", { link: $("#hf-link").value }); toast("HelloFresh connected"); renderHelloFresh(); }
       catch (err) { toast(err.message, true); }
@@ -1700,9 +1728,8 @@ async function renderHelloFresh(step = null) {
     $("#hf-restart").onclick = () => renderHelloFresh();
     return;
   }
-  box.innerHTML = `<p class="small" style="margin:0 0 8px">Import the meals in your HelloFresh box automatically. You log in with a link HelloFresh e-mails you; no password is stored.</p>
-    <input class="input" id="hf-email" type="email" placeholder="HelloFresh account e-mail" autocomplete="email">
-    <button type="button" class="btn" id="hf-start" style="margin-top:8px">Send login link</button>`;
+  box.innerHTML = `<div class="add-item"><input class="input" id="hf-email" type="email" placeholder="Account e-mail" aria-label="HelloFresh account e-mail" autocomplete="email">
+    <button type="button" class="btn secondary" id="hf-start">Send login link</button></div>`;
   $("#hf-start").onclick = async () => {
     try { await api("POST", "/api/hellofresh/login", { email: $("#hf-email").value }); renderHelloFresh("link"); }
     catch (err) { toast(err.message, true); }
