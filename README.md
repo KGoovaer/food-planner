@@ -10,7 +10,7 @@ Plan the week's meals from your phone, import recipes in seconds and turn the pl
 - **HelloFresh box**: log in once with a magic link (Settings → HelloFresh); the meals in the box arriving now and in next week's box are imported every 6 hours (tag `hellofresh`), ready to plan.
 - **Week planner**: Monday–Sunday, per-meal servings (ingredients scale), notes like "eating out", move meals between days.
 - **Shopping list**: ingredients of the week merged and summed (`600 g` + `0.5 kg` → `1.1 kg`), pantry basics (oil, salt, …) kept aside with a "Need" button, extra items, tick off while shopping, share as text, **send to Bring!** or **shop it at Albert Heijn** (ah.be): a product and number of packs per ingredient (remembered, or picked by Hermes), checked by you, added to your AH list.
-- **Find something to cook**: filter on protein (poultry, beef & red meat, pork, lamb, fish, seafood, vegetarian), *healthy*, *easy* (few ingredients, short method), *child-friendly* (not spicy, raw, offal, spirits or acquired tastes; kid favourites), cooking time, mains vs desserts, classics, chef and tags; sort A–Z, quickest first or "not cooked lately". The same quick filters are in the meal picker. These facts are derived from each recipe's ingredients, tags and title (`src/classify.ts`), so they also apply to recipes you add later – add the tag `dessert` or `healthy` to correct a recipe.
+- **Find something to cook**: filter on protein (poultry, beef & red meat, pork, lamb, fish, seafood, vegetarian), *healthy*, *easy* (few ingredients, short method), *child-friendly* (not spicy, raw, offal, spirits or acquired tastes; kid favourites), cooking time, mains vs desserts, classics, chef and tags; sort A–Z, quickest first or "not cooked lately". The same quick filters are in the meal picker. **Random** picks one recipe that matches the current filters (and search), with *Another one* to reroll; recipes already planned ahead only come up when nothing else matches. In the meal picker the pick can be planned for that day straight away. These facts are derived from each recipe's ingredients, tags and title (`src/classify.ts`), so they also apply to recipes you add later – add the tag `dessert` or `healthy` to correct a recipe.
 - **Nutrition per serving** (kcal, protein, carbs, fat): taken from HelloFresh's recipe data (also for box meals) or the site's schema.org data on import, estimated by Claude for photo/text imports, or typed in the editor. Recipes without it get an *Estimate nutrition* button (Claude, from title, servings and ingredients); *Settings → Estimate missing nutrition* does all of them once. Each value keeps its source (`hellofresh`, `site`, `estimate`, `manual`).
 - **Lines from other apps**: another app (Kettlebell Planner) can put its own meal-plan ingredients on a week's shopping list. They merge with the recipe ingredients like any other line (pantry, ticking, Bring!, AH) and carry a small chip (*KB*); the header shows "+ 12 from Kettlebell Planner". See [Integrations](#integrations).
 - **Cooking**: servings scaler, tap-to-tick ingredients and steps, *cook mode* keeps the screen on.
@@ -34,7 +34,7 @@ src/hermes.ts       Hermes agent: picks AH products (optional)
 src/hellofresh.ts   HelloFresh Belgium client (magic-link login, box contents)
 src/planner.ts      weeks + shopping list for a week
 src/nutrition.ts    per-serving nutrition: HelloFresh / schema.org parsing, validation
-web/                PWA
+web/                PWA (web/random.js: the "Random" pick, tested from test/)
 ```
 
 ## Running

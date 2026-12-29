@@ -1,5 +1,7 @@
 // Food planner PWA – plain ES modules, no build step.
 
+import { pickRandom } from "./random.js";
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $("#view");
 
@@ -44,6 +46,7 @@ const ICONS = {
   note: '<svg viewBox="0 0 24 24"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M14.5 3.5V7.5h4M9 12h6M9 15.5h4"/></svg>',
   move: '<svg viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></svg>',
   filter: '<svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>',
+  dice: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r="1.1"/><circle cx="15" cy="15" r="1.1"/><circle cx="15" cy="9" r="1.1"/><circle cx="9" cy="15" r="1.1"/></svg>',
   external: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
 };
 
@@ -533,6 +536,7 @@ function quickChips(f, { withFilterButton = false } = {}) {
   const n = activeCount(f);
   return [
     withFilterButton ? `<button class="chip ${n ? "active" : ""}" data-action="filters">${ICONS.filter} Filters${n ? ` <span class="count">${n}</span>` : ""}</button>` : "",
+    `<button class="chip" data-action="random" title="A random recipe that matches these filters">${ICONS.dice} Random</button>`,
     chip("course:main", "Mains", f.course === "main"),
     chip("course:dessert", "Desserts", f.course === "dessert"),
     chip("course:kamado", "Kamado", f.course === "kamado"),
@@ -567,6 +571,29 @@ function traits(r) {
   ].filter(Boolean);
 }
 
+/**
+ * The recipe the "Random" chip came up with, above the list. `main` is the primary button
+ * (open the recipe / plan it); tapping the recipe itself does the same.
+ */
+function randomCard(r, count, main) {
+  const target = main.href ? `href="${main.href}"` : `data-action="${main.action}" data-id="${r.id}"`;
+  const tag = main.href ? "a" : "button";
+  return `<div class="card random-pick">
+    <div class="random-head"><span class="muted small">Random pick${count > 1 ? ` out of ${count}` : ""}</span>
+      <button class="icon-btn" data-action="random-close" aria-label="Hide random pick" title="Hide">${ICONS.close}</button></div>
+    <${tag} class="recipe-item" ${target}>
+      ${thumb(r.image)}
+      <div class="info">
+        <div class="title">${r.favorite ? `<span class="fav" title="Favorite">${ICONS.star}</span>` : ""}${esc(r.title)}</div>
+        ${metaRow([r.totalMinutes ? `${r.totalMinutes} min` : "", esc(historyLabel(r.planned))])}
+      </div></${tag}>
+    <div class="row">
+      <button class="btn secondary" data-action="random">${ICONS.dice} Another one</button>
+      ${main.href ? `<a class="btn" href="${main.href}">${main.label}</a>` : `<button class="btn" data-action="${main.action}" data-id="${r.id}">${main.label}</button>`}
+    </div>
+  </div>`;
+}
+
 async function openMealPicker(date) {
   const title = fmt(date, { weekday: "long", day: "numeric", month: "long" });
   openSheet(`<h3>${title}</h3><div class="spinner"></div>`);
@@ -577,10 +604,14 @@ async function openMealPicker(date) {
   const f = { ...recipeFilter, q: "", course: "main", tags: [], favorite: false };
   const PAGE = 40;
   let limit = PAGE;
+  let random = null; // recipe from the "Random" chip, while it still matches the filters
+  const matching = () => recipes.filter((r) => matchesFilter(r, f));
   const renderOptions = () => {
-    const list = sortRecipes(recipes.filter((r) => matchesFilter(r, f)), f.sort === "az" ? "forgotten" : f.sort);
+    const list = sortRecipes(matching(), f.sort === "az" ? "forgotten" : f.sort);
+    if (random && !list.includes(random)) random = null;
     if (!list.length) return `<p class="muted center">No recipes match.</p>`;
     return (
+      (random ? randomCard(random, list.length, { action: "pick", label: `Plan for ${fmt(date, { weekday: "long" })}` }) : "") +
       `<div class="option-list">${list
         .slice(0, limit)
         .map(
@@ -624,6 +655,16 @@ async function openMealPicker(date) {
         limit += PAGE;
         $("#picker-list").innerHTML = renderOptions();
       },
+      random: () => {
+        random = pickRandom(matching(), { previousId: random?.id });
+        if (!random) return toast("No recipes match these filters");
+        $("#picker-list").innerHTML = renderOptions();
+        $("#sheet .sheet-body").scrollTop = 0;
+      },
+      "random-close": () => {
+        random = null;
+        $("#picker-list").innerHTML = renderOptions();
+      },
     },
   );
   $("#picker-search").addEventListener("input", (e) => {
@@ -658,6 +699,7 @@ async function viewRecipes({ isCurrent }) {
     ? `<div class="search"><input class="input" id="recipe-search" type="search" placeholder="Search recipes or ingredients" aria-label="Search recipes or ingredients" value="${esc(recipeFilter.q)}" autocomplete="off"></div>
        <div class="chips" id="quick-chips"></div>
        <div class="result-line"><span id="result-count" class="muted small"></span><button class="btn ghost small" data-action="reset" id="reset-btn">Clear filters</button></div>
+       <div id="random-slot"></div>
        <div class="recipe-list" id="recipe-list"></div>`
     : `<div class="empty"><h3>No recipes yet</h3>
          <button class="btn" data-action="new">${ICONS.plus} Add recipe</button></div>`;
@@ -667,8 +709,11 @@ async function viewRecipes({ isCurrent }) {
     return;
   }
 
+  let random = null; // recipe from the "Random" chip, while it still matches the filters
   const renderList = () => {
     const shown = sortRecipes(recipes.filter((r) => matchesFilter(r, recipeFilter)), recipeFilter.sort);
+    if (random && !shown.includes(random)) random = null;
+    $("#random-slot").innerHTML = random ? randomCard(random, shown.length, { href: `#/recipe/${random.id}`, label: "Open recipe" }) : "";
     $("#quick-chips").innerHTML = quickChips(recipeFilter, { withFilterButton: true });
     // The count only matters while narrowing the list down; it sits next to the way back.
     const filtering = Boolean(activeCount(recipeFilter) || recipeFilter.q);
@@ -704,6 +749,16 @@ async function viewRecipes({ isCurrent }) {
   };
   state.actions.more = () => {
     shownCount += PAGE;
+    renderList();
+  };
+  state.actions.random = () => {
+    random = pickRandom(recipes.filter((r) => matchesFilter(r, recipeFilter)), { previousId: random?.id });
+    if (!random) return toast("No recipes match these filters");
+    renderList();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  state.actions["random-close"] = () => {
+    random = null;
     renderList();
   };
   state.actions.reset = () => {
